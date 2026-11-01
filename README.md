@@ -1,10 +1,21 @@
-# 115上传分片调节 · MoviePilot V2
+# 115上传分片调节 · MoviePilot V2 / V3
 
 本地插件，无额外 Python 依赖，不修改 MoviePilot 核心文件。插件 ID：`U115ChunkSizer`。
 
+## 支持 MoviePilot V3
+
+同一份源码同时供 V2 与 V3，不做 V3 专用副本：索引条目声明 `"v3": true`、`system_version` 放宽为 `>=2.0.0,<4`。V3 宿主找不到 `package.v3.json` 时会回退读取 `package.v2.json`，`v3` 不为 `false` 才允许安装。
+
+V3 用兼容层承接旧导入路径（`app/runtime/compat/manifest.py`）：`app.log` → `app.sdk.logging`，`app.plugins._PluginBase` → `app.sdk.plugin._PluginBase`，配置页仍是 Vuetify 组件 JSON，因此插件无需改写。
+
+补丁目标在 V3.2.3 未变：`app/modules/filemanager/storages/u115.py` 中 `@staticmethod __get_upload_part_size(file_size)`，调用点仍为 `preferred_size=self.__get_upload_part_size(file_size)`。插件启动时校验目标必须仍是静态方法且只有一个名为 `file_size` 的位置参数，不符时只报错、不替换。
+
+代价：`U115Pan` 属于宿主内部模块而非稳定 SDK，V3 后续版本若再次改名或改签名，需要跟随适配。
+
+
 ## 安装到本地仓库
 
-适用于支持 `PLUGIN_LOCAL_REPO_PATHS` 的 MoviePilot V2。先确认安装版本存在 `app.modules.filemanager.storages.u115.U115Pan` 及其 `__get_upload_part_size(file_size)` 静态方法；旧版本缺少该方法时插件会报错，不会强行替换。
+适用于支持 `PLUGIN_LOCAL_REPO_PATHS` 的 MoviePilot V2 / V3。先确认安装版本存在 `app.modules.filemanager.storages.u115.U115Pan` 及其 `__get_upload_part_size(file_size)` 静态方法；旧版本缺少该方法时插件会报错，不会强行替换。
 
 1. 解压，将整个 `MoviePilot-Plugins` 目录存入宿主机持久化目录。
 2. 将它映射到容器中的独立目录，例如 `/local-plugins/u115`。这里是插件源仓库，不能覆盖 `/app/app/plugins` 整个目录。
@@ -60,12 +71,10 @@ volumes:
 语法检查：`python -m py_compile plugins.v2/u115chunksizer/__init__.py`。
 测试使用 MoviePilot 模块替身，覆盖档位边界、配置更新、错误配置、启停恢复、模块重载及其他补丁冲突。未进行真实 MoviePilot 容器或 115 上传联调。
 
-核对依据（2026-09-27，V2 分支可能继续变更）：
+核对依据（2026-11-01；V2 见 `v2` 分支，V3 见 `v3.2.3` 标签，两者都可能继续变更）：
 
-- [115 存储实现](https://github.com/jxxghp/MoviePilot/blob/v2/app/modules/filemanager/storages/u115.py)
-- [插件基类](https://github.com/jxxghp/MoviePilot/blob/v2/app/plugins/__init__.py)
-- [本地仓库加载](https://github.com/jxxghp/MoviePilot/blob/v2/app/helper/plugin.py)
-- [插件生命周期](https://github.com/jxxghp/MoviePilot/blob/v2/app/core/plugin.py)
+- V2：[115 存储实现](https://github.com/jxxghp/MoviePilot/blob/v2/app/modules/filemanager/storages/u115.py)、[插件基类](https://github.com/jxxghp/MoviePilot/blob/v2/app/plugins/__init__.py)、[本地仓库加载](https://github.com/jxxghp/MoviePilot/blob/v2/app/helper/plugin.py)、[插件生命周期](https://github.com/jxxghp/MoviePilot/blob/v2/app/core/plugin.py)
+- V3：[115 存储实现](https://github.com/jxxghp/MoviePilot/blob/v3.2.3/app/modules/filemanager/storages/u115.py)、[插件基类 SDK](https://github.com/jxxghp/MoviePilot/blob/v3.2.3/app/sdk/plugin/base.py)、[旧导入兼容映射](https://github.com/jxxghp/MoviePilot/blob/v3.2.3/app/runtime/compat/manifest.py)、[索引代际与兼容判定](https://github.com/jxxghp/MoviePilot/blob/v3.2.3/app/adapters/external/plugin/client.py)、[系统版本校验](https://github.com/jxxghp/MoviePilot/blob/v3.2.3/app/domain/plugin.py)
 
 ## 升级与卸载
 
@@ -93,3 +102,11 @@ MoviePilot-Plugins/
 例如 32 GiB 文件、目标 16 片、上述档位配置时，首选分片为 2048 MiB。
 
 配置无上限不等于上传服务无上限：[OSS 分片上传说明](https://help.aliyun.com/zh/oss/user-guide/multipart-upload)及[官方 SDK 开发指南](https://github.com/aliyun/alibabacloud-oss-go-sdk-v2/blob/master/DEVGUIDE.md)规定单片最大 5 GiB（5120 MiB）。插件不会把更大的输入静默截断；选择超过服务端限制的分片可能导致上传失败。115 的实际限制以服务端为准。大分片会增加失败重传成本，尚未对真实 115 上传做联调验证。
+
+## 1.0.3 支持 MoviePilot V3
+
+索引条目的 `system_version` 由 `>=2.0.0,<3` 改为 `>=2.0.0,<4`，`v3` 由 `false` 改为 `true`，源码只更新版本号与说明，分片算法未变。
+
+V3.2.3 的 `is_package_plugin_compatible()` 允许 V2 索引条目作为回退候选，前提是条目没有声明 `v3: false`；`check_plugin_system_version()` 用 PEP 440 比较宿主版本，`v3.2.3` 落在新范围内。已用 `packaging` 复核 `>=2.0.0,<4` 接受 `2.15.6` 与 `3.2.3`、拒绝 `4.0.0`。
+
+未在真实 V3 容器中安装联调，也未测试 115 真实上传。若 V3 后续改名或改签名 `U115Pan.__get_upload_part_size`，插件会显示兼容性错误而不会替换方法。

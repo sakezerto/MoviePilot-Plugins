@@ -1,4 +1,4 @@
-"""通过运行时补丁配置 MoviePilot V2 的 115 首选上传分片大小。"""
+"""通过运行时补丁配置 MoviePilot V2/V3 的 115 首选上传分片大小。"""
 import inspect
 import re
 from threading import RLock
@@ -46,7 +46,7 @@ class U115ChunkSizer(_PluginBase):
     plugin_name = "115上传分片调节"
     plugin_desc = "按文件大小、目标分片数和自定义档位调整 115 首选上传分片大小。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.0.2"
+    plugin_version = "1.0.3"
     plugin_author = "sakezerto"
     author_url = "https://github.com/sakezerto"
     plugin_config_prefix = "u115chunksizer_"
