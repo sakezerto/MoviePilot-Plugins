@@ -184,14 +184,21 @@ def _plan(
     offset = _match_offset(offsets, haystack)
 
     def build(selected: Set[int], matched: Set[int]) -> Tuple[List[int], List[int]]:
-        """按已选索引生成 wanted/unwanted，并保留无集号附件。"""
+        """按已选索引生成 wanted/unwanted，并保留附属文件。"""
         wanted: List[int] = []
         unwanted: List[int] = []
+        # 已选文件的集号集合，用于判断带集号的附属文件（如 Show.S01E20.ass）是否同一集
+        selected_eps = {ep for file_id, _name, _video, file_eps in parsed
+                        if file_id in selected for ep in file_eps}
+        reference = selected_eps | set(episodes)
         for file_id, _name, is_video, file_eps in parsed:
             if file_id in selected:
                 wanted.append(file_id)
             elif not file_eps and not is_video and keep_aux:
                 # 字幕、字体包、NFO 等无集号附件保持下载，缺字体特效字幕会渲染异常
+                wanted.append(file_id)
+            elif not is_video and file_eps.intersection(reference):
+                # 带集号的字幕/音轨跟着同集视频一起下载，否则选中了视频却没有字幕
                 wanted.append(file_id)
             else:
                 unwanted.append(file_id)
