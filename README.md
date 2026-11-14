@@ -1,37 +1,129 @@
-# 115上传分片调节 · MoviePilot V2 / V3
+# MoviePilot 本地插件（V3）
+
+懒人自用插件集，均为运行时猴子补丁，不修改 MoviePilot 核心文件，停用即恢复原生逻辑。
+
+| 插件 ID | 名称 | 版本 | 用途 |
+|---|---|---|---|
+| `EpisodeSelectFallback` | 选集容错 | 1.0.0 | 修正站点季划分与 TMDB 不一致时的选集失败与永久暂停 |
+| `U115ChunkSizer` | 115上传分片调节 | 1.0.3 | 按目标分片数和自定义 MiB 档位调整 115 首选上传分片大小 |
+
+索引文件统一为 `package.v2.json` 并置 `"v3": true`：V3 宿主找不到 `package.v3.json` 时会回退读取 `package.v2.json`，`v3` 不为 `false` 才允许安装。V3 用兼容层承接旧导入路径（`app/runtime/compat/manifest.py`）：`app.log` → `app.sdk.logging`，`app.plugins._PluginBase` → `app.sdk.plugin._PluginBase`，配置页仍是 Vuetify 组件 JSON，因此同一份源码可同时供 V2 与 V3 使用。
+
+## 安装到本地仓库
+
+适用于支持 `PLUGIN_LOCAL_REPO_PATHS` 的 MoviePilot。
+
+1. 将整个仓库目录存入宿主机持久化目录。
+2. 将它映射到容器中的独立目录，例如 `/local-plugins/mp`。这里是插件源仓库，不能覆盖 `/app/app/plugins` 整个目录。
+3. 设置 `PLUGIN_LOCAL_REPO_PATHS=/local-plugins/mp`。若已有路径，用逗号追加，保留原值。
+4. 重建或重启容器让环境变量生效，打开插件市场安装所需插件并启用。
+
+```yaml
+environment:
+  PLUGIN_LOCAL_REPO_PATHS: /local-plugins/mp
+volumes:
+  - /你的持久化目录/MoviePilot-Plugins:/local-plugins/mp:ro
+```
+
+也可以直接把本仓库地址 `https://github.com/sakezerto/MoviePilot-Plugins` 添加到插件市场作为 GitHub 源。
+
+---
+
+# 选集容错 · EpisodeSelectFallback
+
+修正 MoviePilot 下载器「选集只按文件名原始集号硬比目标集数」导致的下载失败。
+
+## 问题
+
+`episodes` 非空时 MoviePilot 先以暂停状态添加任务，再调下载器的 `_select_download_files` 选集：把文件名解析出的集号与目标集数取子集，季号从不参与匹配，失败就报「未找到目标集数」并把任务**永久留在暂停**。qBittorrent 的「强制启动」开关也绕不过这一步。
+
+站点季划分与 TMDB 不一致时（站点把第二季写进 S01 连续编号）会出两类问题：
+
+- 单集种子：订阅要 `S02E08`，站点种子是 `S01E20`，直接报错并卡暂停。
+- 整包种子：包里存在 `S01E08`，原生逻辑会命中这个**数字相同、季不同**的错集，静默下错。
+
+同类问题上游记录：<https://github.com/jxxghp/MoviePilot/issues/7417>。V3.2.6 的 PR #7345 只修了「单集种子内仅一个视频文件」的降级场景，多文件整包仍按原始集号硬匹配。
+
+## 行为
+
+接管 `QbittorrentModule._select_download_files` 与 `TransmissionModule._select_download_files`，按以下顺序选文件：
+
+1. **集号偏移**：命中关键词规则时，先把文件集号减去偏移再与目标集比较。偏移 = 文件集号 − 目标集号，例如 `S01E20` 对 `S02E08` 就是 `12`。已知偏移优先于严格匹配，否则整包里那个同号错集会被先命中。
+2. **严格匹配**：与原生一致，视频集号与目标集有交集即覆盖，多集文件允许连带下载。
+3. **唯一视频兜底**：只请求一集、且种子内只有一个单集或无集号视频时直接选中它（这是上游对单集种子的修法）。
+4. **顺序对位**：目标集升序与单集视频升序一一配对，需手动开启。
+5. **失败降级**：全部未命中时默认 `resume_all`（下载整包并启动），可选 `keep_paused` 保持原生报错行为与文案。
+
+选集命中后会登记 hash 与实际选中的文件名，并包装 `DownloadHistoryOwner._settle_download_success`，把 `file_list` 收敛到真正选中的文件、`episodes` 置空，避免下载历史用同一套原始集号把 `S01E20` 又过滤掉一次，导致历史里没有文件明细、后续整理认不到。
+
+### 自动学习偏移
+
+开启 `learn_offset` 后，若走「唯一视频兜底」且文件集号与目标集号不等，把差值按作品名记为关键词偏移，下次同作品直接命中「集号偏移」策略。已学习条目在插件详情页可见，最多保留 100 条，手填规则优先。
+
+## 配置
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 启用选集容错 |
+| `downloader` | `["qbittorrent","transmission"]` | 生效的下载器 |
+| `offset_rules` | 空 | 每行 `关键词 = 偏移`，关键词用 `\|` 分隔，任一命中即生效 |
+| `keep_aux` | `true` | 保留无集号的非视频附属文件（字幕、字体包等） |
+| `learn_offset` | `true` | 自动学习集号偏移 |
+| `sequential` | `false` | 启用顺序对位兜底 |
+| `on_failure` | `resume_all` | 全部策略失败时下载整包 / 保持原生暂停 |
+
+示例：`野生的大魔王 = 12`（`S01E20` ↔ `S02E08`）。反向情况填负数，例如站点少算一季填 `-12`。
+
+## 已知边界
+
+- 这是运行时猴子补丁，依托宿主内部方法而非稳定 SDK。插件启动时校验目标必须是静态方法且参数名为 `server, torrent_hash, episodes, custom_words`，不符时只报错不替换。若 V3 后续改签名，需要跟随适配。
+- 偏移规则只按关键词字符串匹配种子名，作品别名、罗马数字差异需要自己补规则。
+- 「顺序对位」在集号完全缺失或包内视频数与目标集数不等时会退化为失败降级，不猜。
+- 只影响启用之后新提交的下载；已在暂停状态的老任务需要手动重新提交或删除。
+- 下载历史包装按 `download_hash` 一次性消费登记，同一 hash 重复结算时第二次回到原生逻辑。
+- 插件守护服务每 10 分钟检查补丁是否丢失（模块热重载会丢），丢失则重装。
+
+## 停用与卸载
+
+停用、卸载或插件服务停止时恢复原始静态方法与原始历史结算方法；只还原自己安装的替换体，若已被其他代码替换则不覆盖。不建议同时启用操作同一方法的插件。直接删除源码不会触发生命周期，请先停用/卸载，必要时重启 MoviePilot。
+
+## 验证
+
+本插件只在模块替身环境中验证，**未在真实 MoviePilot 容器 + 真实 qBittorrent / Transmission 上联调**。覆盖场景：
+
+| 场景 | 期望 |
+|---|---|
+| `S01E20` 单集种子，目标 `E08` | 原生失败；插件选集成功并启动 |
+| 整包 `S01E01..E24`，目标 `E08`，规则偏移 12 | 选 `E20`，排除同号错集 `E08` |
+| 无规则、目标集不在包内 | 默认整包下载并启动；`keep_paused` 下文案与原生一致 |
+| 唯一视频 `S01E20`，目标 `E08` | 兜底成功并学习偏移 12 |
+| Transmission 分支 | 先确认暂停 → 设文件 → 启动 |
+| 下载历史 | `feeds S01E20` 不再被原始集号过滤为空 |
+| 停用后 | 完全回到原生失败行为 |
+| 正常编号资源 | 行为与原生一致，不多选也不少选 |
+
+语法检查：`python -m py_compile plugins.v2/episodeselectfallback/__init__.py`。
+
+## 源码依据
+
+核对版本 V3.2.5（实测版本）与 V3.2.6：
+
+- 选集实现：`app/modules/qbittorrent/__init__.py` `_select_download_files` / `_finish_selected_download`
+- Transmission 对照：`app/modules/transmission/__init__.py`
+- 下载历史：`app/chain/download/history.py` `DownloadHistoryOwner._settle_download_success`
+- 提交链路：`app/chain/download/submission.py`
+- 插件基类 SDK：`app/sdk/plugin/base.py`
+- 旧导入兼容映射：`app/runtime/compat/manifest.py`
+
+---
+
+# 115上传分片调节 · U115ChunkSizer
 
 本地插件，无额外 Python 依赖，不修改 MoviePilot 核心文件。插件 ID：`U115ChunkSizer`。
-
-## 支持 MoviePilot V3
-
-同一份源码同时供 V2 与 V3，不做 V3 专用副本：索引条目声明 `"v3": true`、`system_version` 放宽为 `>=2.0.0,<4`。V3 宿主找不到 `package.v3.json` 时会回退读取 `package.v2.json`，`v3` 不为 `false` 才允许安装。
-
-V3 用兼容层承接旧导入路径（`app/runtime/compat/manifest.py`）：`app.log` → `app.sdk.logging`，`app.plugins._PluginBase` → `app.sdk.plugin._PluginBase`，配置页仍是 Vuetify 组件 JSON，因此插件无需改写。
 
 补丁目标在 V3.2.3 未变：`app/modules/filemanager/storages/u115.py` 中 `@staticmethod __get_upload_part_size(file_size)`，调用点仍为 `preferred_size=self.__get_upload_part_size(file_size)`。插件启动时校验目标必须仍是静态方法且只有一个名为 `file_size` 的位置参数，不符时只报错、不替换。
 
 代价：`U115Pan` 属于宿主内部模块而非稳定 SDK，V3 后续版本若再次改名或改签名，需要跟随适配。
-
-
-## 安装到本地仓库
-
-适用于支持 `PLUGIN_LOCAL_REPO_PATHS` 的 MoviePilot V2 / V3。先确认安装版本存在 `app.modules.filemanager.storages.u115.U115Pan` 及其 `__get_upload_part_size(file_size)` 静态方法；旧版本缺少该方法时插件会报错，不会强行替换。
-
-1. 解压，将整个 `MoviePilot-Plugins` 目录存入宿主机持久化目录。
-2. 将它映射到容器中的独立目录，例如 `/local-plugins/u115`。这里是插件源仓库，不能覆盖 `/app/app/plugins` 整个目录。
-3. 设置 `PLUGIN_LOCAL_REPO_PATHS=/local-plugins/u115`。若已有路径，用逗号追加，保留原值。
-4. 重建或重启容器让环境变量生效，打开插件市场，安装“115上传分片调节”，进入配置并启用。
-
-Docker Compose 片段（合并到现有服务，保留其他挂载和配置）：
-
-```yaml
-environment:
-  PLUGIN_LOCAL_REPO_PATHS: /local-plugins/u115
-volumes:
-  - /你的持久化目录/MoviePilot-Plugins:/local-plugins/u115:ro
-```
-
-如果当前 V2 不支持本地插件仓库，请升级到支持该功能的版本，或使用下方 GitHub 插件源方式。仅复制文件到运行目录可能不会登记为已安装插件。
 
 ## 配置及行为
 
@@ -48,28 +140,14 @@ volumes:
 | 1 GiB，默认档位，目标改为 15 | 100 MiB |
 | 10 GiB，默认配置 | 256 MiB |
 
-目标分片数越大，计算的目标大小越小。要让 1 GiB 选择 100 MiB，可以删除 64 档位，或将目标分片数降低到 11～15。
+这是运行时猴子补丁。只影响本进程内后续调用该方法的上传；已经计算好分片大小的上传不变。核心会将返回值交给 `oss2.determine_part_size`，SDK 可能进一步调整，目标分片数不是硬性上限。
 
-这是运行时猴子补丁。只影响本进程内后续调用该方法的上传；已经计算好分片大小的上传不变，但已启动、尚未计算分片的任务也可能受到影响。秒传不受影响。核心会将返回值交给 `oss2.determine_part_size`，SDK 可能进一步调整，目标分片数不是硬性上限。
-
-停用、正常卸载或插件服务停止时恢复原始静态方法。重复初始化和模块热重载不会把本插件旧补丁当作原始方法。如果其他代码随后替换了同一方法，停止时不会覆盖它；不建议同时启用操作同一方法的插件。直接删除源码不会触发生命周期，请先停用/卸载，必要时重启 MoviePilot。
-
-非法配置按上述规则过滤或回退；接口不兼容时，插件详情及日志显示错误，补丁不生效。只在当前进程生效；若部署多个后端进程，需要各进程正常加载插件。
-
-## GitHub 发布
-
-将本目录内容提交至目标仓库 `main` 分支。仓库根目录应包含 `package.v2.json` 与 `plugins.v2/u115chunksizer/__init__.py`。
-已有插件仓库需将本包的 `U115ChunkSizer` 条目合并到现有 JSON 中，**不要用本包的索引覆盖现有索引**。只复制本插件目录，不覆盖其他插件目录。
-
-发布后在 MoviePilot 插件市场添加该 GitHub 仓库地址并安装。插件源仓库：`https://github.com/sakezerto/MoviePilot-Plugins`。将该地址加入 MoviePilot 插件市场，搜索“115上传分片调节”并安装。
-
-压缩包以明确文件清单生成，只包含源码、索引和说明；不包含配置、令牌、数据库、日志或缓存。发布已有仓库时仍应审查暂存文件，`.gitignore` 不会移除已被 Git 跟踪的敏感文件。
+停用、正常卸载或插件服务停止时恢复原始静态方法。重复初始化和模块热重载不会把本插件旧补丁当作原始方法。如果其他代码随后替换了同一方法，停止时不会覆盖它。
 
 ## 验证
 
-测试代码单独提供在交付目录 `tests/test_u115chunksizer.py`，GitHub 发布压缩包不包含测试。将测试放在仓库 `tests/` 下，运行 `python -B -m unittest discover -s tests -v`。
+测试代码单独提供在交付目录 `tests/test_u115chunksizer.py`，GitHub 发布压缩包不包含测试。运行 `python -B -m unittest discover -s tests -v`。
 语法检查：`python -m py_compile plugins.v2/u115chunksizer/__init__.py`。
-测试使用 MoviePilot 模块替身，覆盖档位边界、配置更新、错误配置、启停恢复、模块重载及其他补丁冲突。未进行真实 MoviePilot 容器或 115 上传联调。
 
 核对依据（2026-11-01；V2 见 `v2` 分支，V3 见 `v3.2.3` 标签，两者都可能继续变更）：
 
@@ -78,35 +156,26 @@ volumes:
 
 ## 升级与卸载
 
-升级前保存现有配置并停用插件；更新持久化源仓库中的本插件源码及索引条目，然后在 MoviePilot 中重新安装/重载插件并核对配置。GitHub 源安装时发布新版本并同步提高源码及索引版本号，再通过插件市场升级。卸载使用 MoviePilot 插件界面，先停用可立即恢复原始逻辑；容器重建时保留持久化插件源及 MoviePilot 配置卷，必要时从本地或 GitHub 源重新安装。
+升级前保存现有配置并停用插件；更新持久化源仓库中的本插件源码及索引条目，然后在 MoviePilot 中重新安装/重载插件并核对配置。GitHub 源安装时发布新版本并同步提高源码及索引版本号，再通过插件市场升级。卸载使用 MoviePilot 插件界面，先停用可立即恢复原始逻辑。
 
-## 发布目录结构
+## 版本记录
+
+- 1.0.3：索引 `system_version` 放宽至 `>=2.0.0,<4`，`v3` 置 `true`，源码只更新版本号与说明。
+- 1.0.2：取消分片档位 1024 MiB 上限，支持任意正整数档位，补充服务端限制提示。
+- 1.0.1：配置页主题色卡片、响应式双列输入与折叠提示；状态页区分已生效、未启用与兼容性错误。
+- 1.0.0：首个版本。
+
+---
+
+# 目录结构
 
 ```text
 MoviePilot-Plugins/
 ├── package.v2.json
 ├── README.md
 └── plugins.v2/
+    ├── episodeselectfallback/
+    │   └── __init__.py
     └── u115chunksizer/
         └── __init__.py
 ```
-
-## 1.0.1 界面更新
-
-配置页采用主题色卡片、响应式双列输入和折叠提示；增加固定计算示例，避免将示例误当作当前配置预览。状态页区分已生效、未启用与兼容性错误。字段名、默认配置及分片算法保持不变。实际 MoviePilot 界面仍需宿主验证。
-
-## 1.0.2 大分片配置
-
-取消插件原有的 1024 MiB 上限，支持任意正整数档位，例如 `100,256,512,1024,2048,4096`。默认档位不变；超过最大配置档位的计算结果仍取最大配置档位，不会自动生成新档位。
-
-例如 32 GiB 文件、目标 16 片、上述档位配置时，首选分片为 2048 MiB。
-
-配置无上限不等于上传服务无上限：[OSS 分片上传说明](https://help.aliyun.com/zh/oss/user-guide/multipart-upload)及[官方 SDK 开发指南](https://github.com/aliyun/alibabacloud-oss-go-sdk-v2/blob/master/DEVGUIDE.md)规定单片最大 5 GiB（5120 MiB）。插件不会把更大的输入静默截断；选择超过服务端限制的分片可能导致上传失败。115 的实际限制以服务端为准。大分片会增加失败重传成本，尚未对真实 115 上传做联调验证。
-
-## 1.0.3 支持 MoviePilot V3
-
-索引条目的 `system_version` 由 `>=2.0.0,<3` 改为 `>=2.0.0,<4`，`v3` 由 `false` 改为 `true`，源码只更新版本号与说明，分片算法未变。
-
-V3.2.3 的 `is_package_plugin_compatible()` 允许 V2 索引条目作为回退候选，前提是条目没有声明 `v3: false`；`check_plugin_system_version()` 用 PEP 440 比较宿主版本，`v3.2.3` 落在新范围内。已用 `packaging` 复核 `>=2.0.0,<4` 接受 `2.15.6` 与 `3.2.3`、拒绝 `4.0.0`。
-
-未在真实 V3 容器中安装联调，也未测试 115 真实上传。若 V3 后续改名或改签名 `U115Pan.__get_upload_part_size`，插件会显示兼容性错误而不会替换方法。
