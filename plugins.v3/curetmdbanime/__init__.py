@@ -25,11 +25,11 @@ class CureTMDbAnime(_PluginBase):
     # 插件名称
     plugin_name = "CTMDbA"
     # 插件描述
-    plugin_desc = "将 TMDb 上被合并为一季的番剧拆分为多季（支持与 CureTMDbAnime 剧集组跳过联动）。"
+    plugin_desc = "将 TMDb 上被合并为一季的番剧拆分为多季（支持剧集组识别修正与 CureTMDbAnime 跳过联动）。"
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/sakezerto/MoviePilot-Plugins/main/icons/ctmdbanime.png"
     # 插件版本
-    plugin_version = "3.2.0"
+    plugin_version = "3.2.1"
     # 插件作者
     plugin_author = "sakezerto"
     # 作者主页
