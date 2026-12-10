@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -17,6 +18,65 @@ from .models import (
     ReleaseInfo,
     ShowContext,
 )
+
+_UNSET = object()
+
+_EXPLICIT_SEASON_ONE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:S0*1(?![0-9])|Season[\s._-]*0*1(?![0-9])|1st[\s._-]*Season(?![A-Za-z0-9]))"
+    r"|(?<![接续继承])第\s*0*[1一]\s*[季期]",
+    re.IGNORECASE,
+)
+
+_BATCH_COLLAPSE_GUARD_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:complete|batch)(?![A-Za-z0-9])"
+    r"|合集|全集|[全共]\s*[0-9一二三四五六七八九十百零]+\s*[集话話]",
+    re.IGNORECASE,
+)
+
+
+def _has_explicit_season_marker(meta: MetaBase) -> bool:
+    """
+    判断标题或副标题中是否显式写明了第一季标记，
+    避免把明确标有 S01/第一季 的补档单集误当作未写季号的默认 S01。
+    """
+    parts = [
+        value.strip()
+        for value in (
+            getattr(meta, "title", None),
+            getattr(meta, "org_string", None),
+            getattr(meta, "subtitle", None),
+        )
+        if isinstance(value, str) and value.strip()
+    ]
+    if not parts:
+        return False
+    return bool(_EXPLICIT_SEASON_ONE_RE.search(" ".join(parts)))
+
+
+def _looks_like_explicit_range_or_batch(
+    release_info: ReleaseInfo,
+    episode_range: EpisodeRange,
+) -> bool:
+    """
+    判断同季多集范围在原文中是否明确表现为合集或起止集范围（如 S02E01-E13、S02E13-E25、Complete/合集），
+    防止归一化策略把正常整季合集误收敛为单集。
+    """
+    text = " ".join(
+        part.strip()
+        for part in (release_info.title, release_info.subtitle)
+        if isinstance(part, str) and part.strip()
+    )
+    if not text:
+        return False
+    if _BATCH_COLLAPSE_GUARD_RE.search(text):
+        return True
+    range_pattern = re.compile(
+        rf"(?<!\d)(?:E|EP|第)?\s*0*{episode_range.begin_episode}\s*(?:[集话話期幕])?\s*"
+        rf"(?:[-~～—–]|to|至|到)\s*"
+        rf"(?:S0*{episode_range.begin_season}\s*)?(?:E|EP|第)?\s*0*{episode_range.end_episode}(?!\d)",
+        re.IGNORECASE,
+    )
+    return bool(range_pattern.search(text))
 
 
 def _range_is_absolute_contiguous(
@@ -417,6 +477,8 @@ class RangeDecisionEngine:
             return episode_range
 
         if episode_range.is_same_season:
+            if _looks_like_explicit_range_or_batch(release_info, episode_range):
+                return episode_range
             begin_absolute_point = show_context.absolute_by_point(episode_range.begin)
             if begin_absolute_point is not None and begin_absolute_point == episode_range.end_episode:
                 return EpisodeRange(
@@ -513,27 +575,135 @@ class RangeDecisionEngine:
 
         return tuple(candidates)
 
+    _AIR_DATE_DISAMBIGUATION_TOLERANCE_DAYS = 7
+
+    def _resolve_episode_air_date(
+        self,
+        show_context: ShowContext,
+        point: EpisodePoint,
+        loaded_seasons: dict[int, dict[int, date]],
+    ) -> date | None:
+        """
+        读取目标季集点的播出日期：优先复用 ShowContext 内联日期，缺失时按季惰性加载。
+        """
+        if point in show_context.episode_air_dates:
+            return show_context.episode_air_dates[point]
+        season = point.season
+        if season not in loaded_seasons:
+            season_dates: dict[int, date] = {}
+            if self.episode_loader is not None:
+                episodes = (
+                    self.episode_loader(
+                        tmdbid=show_context.tmdbid,
+                        season=season,
+                        episode_group=show_context.group_id,
+                    )
+                    or []
+                )
+                for episode in episodes:
+                    if isinstance(episode, dict):
+                        ep_num = episode.get("episode_number")
+                        raw_date = episode.get("air_date")
+                    else:
+                        ep_num = getattr(episode, "episode_number", None)
+                        raw_date = getattr(episode, "air_date", None)
+                    air_date = _coerce_date(raw_date)
+                    if isinstance(ep_num, int) and air_date is not None:
+                        season_dates[ep_num] = air_date
+            loaded_seasons[season] = season_dates
+        return loaded_seasons[season].get(point.episode)
+
     def _generate_absolute_episode_candidates(
         self,
         release_info: ReleaseInfo,
         show_context: ShowContext,
         original_range: EpisodeRange,
     ) -> tuple[AdjustmentCandidate, ...]:
-        """将越过当前逻辑季上限（或缺失季超出单周期上限）的集号解释为全作累计集序。"""
+        """将越过当前逻辑季上限、范围终点越界、或发布日期早于原集播出日的集号解释为全作累计集序。"""
         if original_range.intra_season_length is None:
             return ()
 
         season_episodes = show_context.season_episodes.get(original_range.begin_season, [])
         known_max_episode = max(season_episodes) if season_episodes else None
+        begin_absolute = original_range.begin_episode
+        end_absolute = begin_absolute + original_range.intra_season_length - 1
+        target_begin = show_context.absolute_to_point.get(begin_absolute)
+        target_end = show_context.absolute_to_point.get(end_absolute)
+        if target_begin is None or target_end is None:
+            return ()
+
+        target_range = EpisodeRange(begin=target_begin, end=target_end)
+        tol = timedelta(days=self._AIR_DATE_DISAMBIGUATION_TOLERANCE_DAYS)
+
         if known_max_episode is not None:
-            if original_range.begin_episode <= known_max_episode:
-                return ()
-            reason_summary = "原始集号超过当前逻辑季已知范围, 按全作累计集数定位目标范围"
-            detail = (
-                f"逻辑季={original_range.begin_season}, "
-                f"已知最大集={known_max_episode}, "
-                f"累计集窗口={original_range.begin_episode}-{original_range.begin_episode + original_range.intra_season_length - 1}"
-            )
+            if original_range.begin_episode > known_max_episode:
+                reason_summary = "原始集号超过当前逻辑季已知范围, 按全作累计集数定位目标范围"
+                detail = (
+                    f"逻辑季={original_range.begin_season}, "
+                    f"已知最大集={known_max_episode}, "
+                    f"累计集窗口={begin_absolute}-{end_absolute}"
+                )
+            elif original_range.end_episode > known_max_episode:
+                # 范围起点落在当前季上限内（如 S1=12、S2=13 时的合集 S02E13-E25），
+                # 但终点明显越界且累计映射完整落回同一季时，唯一对应本季的连续集号。
+                if (
+                    target_begin.season != original_range.begin_season
+                    or target_end.season != original_range.begin_season
+                    or target_begin == original_range.begin
+                ):
+                    return ()
+                if show_context.is_latest_season_grace_point(original_range.end, self.grace_episodes):
+                    if release_info.release_date is None:
+                        return ()
+                    loaded_seasons: dict[int, dict[int, date]] = {}
+                    orig_air = self._resolve_episode_air_date(show_context, original_range.end, loaded_seasons)
+                    target_air = self._resolve_episode_air_date(show_context, target_end, loaded_seasons)
+                    if (
+                        orig_air is None
+                        or target_air is None
+                        or release_info.release_date >= orig_air - tol
+                        or target_air > release_info.release_date + tol
+                    ):
+                        return ()
+                reason_summary = "原始结束集号超过当前逻辑季已知范围, 按全作累计集数定位目标范围"
+                detail = (
+                    f"逻辑季={original_range.begin_season}, "
+                    f"已知最大集={known_max_episode}, "
+                    f"原始结束集={original_range.end_episode}, "
+                    f"累计集窗口={begin_absolute}-{end_absolute}"
+                )
+            else:
+                # 边界碰撞消歧（如 S1=12、S2=13 时的单集 S02E13，或 S1=12、S2=24 时的 S02E13~E24）：
+                # 当资源发布日期明显早于原集播出日期，且累计集号映射回同季已播出的集时，按累计集序还原。
+                if (
+                    original_range.begin_season < 2
+                    or release_info.release_date is None
+                    or target_begin.season != original_range.begin_season
+                    or target_end.season != original_range.begin_season
+                    or target_begin == original_range.begin
+                ):
+                    return ()
+                loaded_seasons = {}
+                orig_air = self._resolve_episode_air_date(show_context, original_range.end, loaded_seasons)
+                target_air = self._resolve_episode_air_date(show_context, target_end, loaded_seasons)
+                if (
+                    orig_air is None
+                    or target_air is None
+                    or release_info.release_date >= orig_air - tol
+                    or target_air > release_info.release_date + tol
+                ):
+                    return ()
+                reason_summary = (
+                    f"资源发布于 {release_info.release_date.isoformat()}，早于原始 {original_range.end.format()} "
+                    f"播出日期 {orig_air.isoformat()}，按累计集序改写为已播出的 {target_range.format()}"
+                    f"（播出于 {target_air.isoformat()}）"
+                )
+                detail = (
+                    f"逻辑季={original_range.begin_season}, "
+                    f"发布日期={release_info.release_date.isoformat()}, "
+                    f"原集播出={orig_air.isoformat()}, "
+                    f"目标播出={target_air.isoformat()}"
+                )
         else:
             # PT 资源带季号且集数连续（如 S02E13 / S03E25），但目标结构中不存在该季：
             # 仅当起始集号大于已知最大制作周期长度时才按累计集序定位，避免与相对集号（如 S02E05）混淆。
@@ -544,20 +714,13 @@ class RangeDecisionEngine:
             detail = (
                 f"缺失逻辑季={original_range.begin_season}, "
                 f"最大周期集数={max_cycle_len}, "
-                f"累计集窗口={original_range.begin_episode}-{original_range.begin_episode + original_range.intra_season_length - 1}"
+                f"累计集窗口={begin_absolute}-{end_absolute}"
             )
-
-        begin_absolute = original_range.begin_episode
-        end_absolute = begin_absolute + original_range.intra_season_length - 1
-        target_begin = show_context.absolute_to_point.get(begin_absolute)
-        target_end = show_context.absolute_to_point.get(end_absolute)
-        if target_begin is None or target_end is None:
-            return ()
 
         return (
             self._build_candidate(
                 original_range=original_range,
-                target_range=EpisodeRange(begin=target_begin, end=target_end),
+                target_range=target_range,
                 strategy=self._ABSOLUTE_EPISODE_STRATEGY,
                 strategy_name="累计集数定位",
                 reason_summary=reason_summary,
@@ -621,6 +784,7 @@ class RangeDecisionEngine:
         """当标题默认落入 S01 时，按发布时间反推目标季号。"""
         if (
             not self.assume_season_by_window
+            or release_info.has_explicit_season
             or original_range.intra_season_length is None
             or not original_range.is_same_season
             or original_range.begin_season != 1
@@ -910,12 +1074,22 @@ class RangeDecisionEngine:
         if candidate.strategy == self._ABSOLUTE_EPISODE_STRATEGY:
             known_max_episode = show_context.known_max_episode_for_original(original_range.begin_season)
             if known_max_episode is not None:
-                return (
-                    f"按累计集数改写：原始 E{original_range.begin_episode:02d} 超过 "
-                    f"S{original_range.begin_season:02d} 已知最大集数 "
-                    f"E{known_max_episode:02d}，累计集序唯一定位为 "
-                    f"{target_range.format()}。"
-                )
+                if original_range.begin_episode > known_max_episode:
+                    return (
+                        f"按累计集数改写：原始 E{original_range.begin_episode:02d} 超过 "
+                        f"S{original_range.begin_season:02d} 已知最大集数 "
+                        f"E{known_max_episode:02d}，累计集序唯一定位为 "
+                        f"{target_range.format()}。"
+                    )
+                if original_range.end_episode > known_max_episode:
+                    return (
+                        f"按累计集数改写：原始结束集 E{original_range.end_episode:02d} 超过 "
+                        f"S{original_range.begin_season:02d} 已知最大集数 "
+                        f"E{known_max_episode:02d}，累计集序唯一定位为 "
+                        f"{target_range.format()}。"
+                    )
+                if candidate.reasons:
+                    return f"按累计集数改写：{candidate.reasons[0]}。"
 
         if candidate.strategy == self._PRODUCTION_CYCLE_STRATEGY:
             return f"按制作周期改写：相对集号 E{original_range.begin_episode:02d} 唯一定位为 {target_range.format()}。"
@@ -1251,6 +1425,18 @@ class MetaCorrectionUseCase:
         """
         执行元数据修正用例并返回范围决策结果
         """
+        raw_begin_season = getattr(meta, "begin_season", _UNSET)
+        has_explicit_season = (
+            _has_explicit_season_marker(meta)
+            if raw_begin_season is _UNSET or raw_begin_season is not None
+            else False
+        )
+        title_str = (meta.title or "").strip()
+        subtitle_text = " ".join(
+            part.strip()
+            for part in (getattr(meta, "org_string", None), getattr(meta, "subtitle", None))
+            if isinstance(part, str) and part.strip() and part.strip() != title_str
+        )
         release_info = ReleaseInfo(
             title=meta.title,
             year=int(meta.year) if meta.year else None,
@@ -1261,6 +1447,8 @@ class MetaCorrectionUseCase:
             publish_date=self._normalize_publish_date(publish_date),
             source=source,
             tmdb_mapping=self._normalize_mapping(tmdb_mapping),
+            subtitle=subtitle_text,
+            has_explicit_season=has_explicit_season,
         )
 
         season_episodes = {season: episodes for season, episodes in mediainfo.seasons.items() if season > 0}
@@ -1316,6 +1504,7 @@ class MetaCorrectionUseCase:
             return min(dates) if dates else None
 
         production_cycles: list[ProductionCycle] = []
+        episode_air_dates: dict[EpisodePoint, date] = {}
         season_info = sorted(mediainfo.season_info, key=season_info_number)
         for info_index, info in enumerate(season_info):
             season = season_info_number(info)
@@ -1353,6 +1542,16 @@ class MetaCorrectionUseCase:
                     else None
                 )
             )
+            for ep in loaded_episodes or ():
+                if isinstance(ep, dict):
+                    ep_num = ep.get("episode_number")
+                    raw_ep_date = ep.get("air_date")
+                else:
+                    ep_num = getattr(ep, "episode_number", None)
+                    raw_ep_date = getattr(ep, "air_date", None)
+                ep_date = _coerce_date(raw_ep_date)
+                if isinstance(ep_num, int) and ep_num >= 1 and ep_date is not None:
+                    episode_air_dates[EpisodePoint(season=season, episode=ep_num)] = ep_date
             production_cycles.extend(
                 self._build_season_production_cycles(
                     season=season,
@@ -1378,6 +1577,7 @@ class MetaCorrectionUseCase:
             last_air_date=last_air_date,
             next_air_date=next_air_date,
             count_finalized=self.count_finalized_resolver(mediainfo),
+            episode_air_dates=episode_air_dates,
         )
 
         return self.decision_engine.decide(
@@ -1548,7 +1748,10 @@ class MetaCorrectionUseCase:
 
         finale_type = {"finale", "mid_season"}
 
-        if mediainfo.next_episode_to_air.get("episode_type") in finale_type:
+        if (
+            isinstance(mediainfo.next_episode_to_air, dict)
+            and mediainfo.next_episode_to_air.get("episode_type") in finale_type
+        ):
             return True
 
         if mediainfo.number_of_seasons is None:
@@ -1565,4 +1768,4 @@ class MetaCorrectionUseCase:
             return False
 
         # 判断是否最终集
-        return episodes[-1].episode_type in finale_type
+        return getattr(episodes[-1], "episode_type", None) in finale_type

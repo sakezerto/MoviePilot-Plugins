@@ -268,6 +268,10 @@ class ReleaseInfo:
     source: str | None = None
     # TMDB 季集映射表
     tmdb_mapping: dict[EpisodePoint, EpisodePoint] = field(default_factory=dict)
+    # 副标题等补充文本（用于识别合集范围与显式季号）
+    subtitle: str = ""
+    # 标题/副标题是否显式写明了季号（区别于未写季号时默认落入 S01）
+    has_explicit_season: bool = False
 
     @property
     def release_date(self) -> date | None:
@@ -374,6 +378,8 @@ class ShowContext:
     next_air_date: date | None = None
     # 集数是否已最终确定
     count_finalized: bool = False
+    # 已知逐集播出日期映射（优先由剧集组 season_info 内联剧集填充）
+    episode_air_dates: dict[EpisodePoint, date] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """

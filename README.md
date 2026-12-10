@@ -4,7 +4,7 @@
 
 | 插件 ID | 名称 | 版本 | 索引 | 用途 |
 |---|---|---|---|---|
-| `CureTMDbAnime` | CTMDbA | 3.2.2 | `package.v3.json` | 番剧多季拆分（基于 `wikrin/moviepilot-plugins` 3.1.2 定制，支持自动沿用 Emby 剧集组与 PT 乱序集号识别） |
+| `CureTMDbAnime` | CTMDbA | 3.2.3 | `package.v3.json` | 番剧多季拆分（基于 `wikrin/moviepilot-plugins` 3.1.2 定制，支持自动沿用 Emby 剧集组与 PT 乱序集号识别） |
 | `EpisodeSelectFallback` | 选集容错 | 1.0.0 | `package.v2.json` | 修正站点季划分与 TMDB 不一致时的选集失败与永久暂停 |
 | `U115ChunkSizer` | 115上传分片调节 | 1.0.3 | `package.v2.json` | 按目标分片数和自定义 MiB 档位调整 115 首选上传分片大小 |
 
@@ -188,15 +188,15 @@ volumes:
      - 压根不分季、纯粹集数连续（如 `S01E13` / `E13`）→ 显式映射 / 累计集数定位
      - 集数连续但也分季度（如 `S02E13`、`S03E25`）→ 累计集数定位（含缺失季连续集号增强）
      - 集数不连续、分季度与目标不同（如 `S02E05`、`S03E05` 或无季号）→ 制作周期定位 / 播出窗口推断
-3. **修复上游 CTMDbA 在剧集组下的两处缺陷**：
+3. **修复上游 CTMDbA 在剧集组与混合命名下的缺陷**：
    - `patch.py`：识别钩子改为补丁 `TheMovieDbModule._build_media_info_result` 与 `_async_build_media_info_result`（在剧集组季集填充**之后**触发）。
-   - `engine.py`：兼容 MoviePilot 剧集组 `season_info`（使用 `order` 与内联 `episodes[].air_date`），使制作周期切分与播出窗口策略在剧集组下完整可用。
+   - `engine.py`：兼容 MoviePilot 剧集组 `season_info`（`order` 与内联 `episodes[].air_date`）；保护整季合集不被 `normalize_episode_range` 误截为单集（如 `12+13` 下的 `S02E01-E13`、`S02E13-E25`）；支持终点越界连续合集（`S02E13-E25` → `S02E01-E13`）与带发种时间的边界碰撞消歧（`S02E13` → `S02E01`）；不再对标题明写 `S01` / `第一季` 的补档单集按播出窗口改季。
 4. **短缓存与过期下载历史保护**：
    - 将 `_load_mapping` 缓存 TTL 由 2 小时缩短为 **30 秒**并纳入 `episode_group` 作为缓存键；整理阶段自动校验下载历史中的季集是否落在当前目标季集范围内，过滤切换剧集组前遗留的越界旧记录。
 5. **保留原作者仓库直接升级/换源**：
-   - 保持插件 ID 为 `CureTMDbAnime`、版本号提升至 `3.2.2`（高于上游 `3.1.2`），与现有配置、历史记录及前端联邦资源完全兼容。
-   - **GitHub 源**：保留 `wikrin/moviepilot-plugins` 同时添加本仓库；若已安装旧版且已绑定原仓库，在 MoviePilot V3 插件卡片的「切换来源 / 换源」中选择 `sakezerto/MoviePilot-Plugins`（`3.2.2`）即可无损升级，现有配置自动保留。
-   - **本地仓库（`PLUGIN_LOCAL_REPO_PATHS`）**：因本地版本 `3.2.2 > 3.1.2`，MoviePilot V3 会直接优先选用本仓库的 `3.2.2` 版本。
+   - 保持插件 ID 为 `CureTMDbAnime`、版本号提升至 `3.2.3`（高于上游 `3.1.2`），与现有配置、历史记录及前端联邦资源完全兼容。
+   - **GitHub 源**：保留 `wikrin/moviepilot-plugins` 同时添加本仓库；若已安装旧版且已绑定原仓库，在 MoviePilot V3 插件卡片的「切换来源 / 换源」中选择 `sakezerto/MoviePilot-Plugins`（`3.2.3`）即可无损升级，现有配置自动保留。
+   - **本地仓库（`PLUGIN_LOCAL_REPO_PATHS`）**：因本地版本 `3.2.3 > 3.1.2`，MoviePilot V3 会直接优先选用本仓库的 `3.2.3` 版本。
 
 ---
 
