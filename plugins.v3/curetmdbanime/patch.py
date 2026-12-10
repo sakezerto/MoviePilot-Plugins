@@ -2,6 +2,7 @@
 管理生产钩子和网络补丁，并转发可靠原种子上下文。
 """
 
+import asyncio
 import inspect
 import sys
 import types
@@ -210,14 +211,14 @@ class MonkeyPatchManager:
             self.patch_requests()
             self.patch_httpx_transport()
 
-    def patch_meta_enhancement(self, func):
+    def patch_meta_enhancement(self, func, episode_group_resolver=None):
         """
         在关键节点注入自定义元数据处理逻辑
         """
         self.patch_torrent_info_cache()
         self.patch_match_owner(func)
         self.patch_search_result(func)
-        self.patch_themoviedbmodule(func)
+        self.patch_themoviedbmodule(func, episode_group_resolver=episode_group_resolver)
         self.patch_transfer_planning(func)
 
     def patch_torrent_info_cache(self):
@@ -347,11 +348,23 @@ class MonkeyPatchManager:
             new_build_planning_input,
         )
 
-    def patch_themoviedbmodule(self, func):
+    def patch_themoviedbmodule(self, func, episode_group_resolver=None):
         """
-        优先补丁 `_build_media_info_result` 与 `_async_build_media_info_result`，
-        确保剧集组季集信息填充完成后再执行 CTMDbA 元数据修正；缺失时回退到 `_build_media_info_base`。
+        优先补丁 `_build_media_info_result` 与 `_async_build_media_info_result`：
+        1. 若本次 MP 未显式指定剧集组，且后端已同步 Emby 剧集组 ID，自动通过 MP 原生接口加载并填充该剧集组；
+        2. 在剧集组季集填充完成后再执行 CTMDbA 元数据修正；缺失结果构建方法时回退到 `_build_media_info_base`。
         """
+
+        def _should_sync_group(mediainfo, episode_group) -> bool:
+            return bool(
+                episode_group_resolver
+                and not episode_group
+                and mediainfo is not None
+                and not getattr(mediainfo, "episode_group", None)
+                and getattr(getattr(mediainfo, "type", None), "name", None) == "TV"
+                and getattr(mediainfo, "tmdb_id", None)
+            )
+
         has_sync_result = hasattr(TheMovieDbModule, "_build_media_info_result")
         has_async_result = hasattr(TheMovieDbModule, "_async_build_media_info_result")
         if not has_sync_result and not has_async_result:
@@ -372,6 +385,21 @@ class MonkeyPatchManager:
                 mediainfo = original_build_media_info_result(
                     instance, info, meta, tmdbid, episode_group, group_seasons
                 )
+                if _should_sync_group(mediainfo, episode_group):
+                    synced_group = episode_group_resolver(mediainfo.tmdb_id)
+                    if synced_group:
+                        try:
+                            fetched_seasons = instance.tmdb.get_tv_group_seasons(synced_group)
+                            if fetched_seasons:
+                                instance._fill_group_season_info(mediainfo, synced_group, fetched_seasons)
+                                logger.info(
+                                    f"CTMDbA 已自动沿用 Emby 剧集组 {synced_group}："
+                                    f"{getattr(mediainfo, 'title_year', '')} (TMDB {mediainfo.tmdb_id})"
+                                )
+                        except Exception as error:  # noqa: BLE001 -- 自动同步剧集组失败不得中断正常识别
+                            logger.warning(
+                                f"CTMDbA 自动加载 Emby 剧集组 {synced_group} 失败，沿用默认季集：{error}"
+                            )
                 func(meta, mediainfo, source="recognition")
                 return mediainfo
 
@@ -384,6 +412,21 @@ class MonkeyPatchManager:
                 mediainfo = await original_async_build_media_info_result(
                     instance, info, meta, tmdbid, episode_group, group_seasons
                 )
+                if _should_sync_group(mediainfo, episode_group):
+                    synced_group = await asyncio.to_thread(episode_group_resolver, mediainfo.tmdb_id)
+                    if synced_group:
+                        try:
+                            fetched_seasons = await instance.tmdb.async_get_tv_group_seasons(synced_group)
+                            if fetched_seasons:
+                                instance._fill_group_season_info(mediainfo, synced_group, fetched_seasons)
+                                logger.info(
+                                    f"CTMDbA 已自动沿用 Emby 剧集组 {synced_group}："
+                                    f"{getattr(mediainfo, 'title_year', '')} (TMDB {mediainfo.tmdb_id})"
+                                )
+                        except Exception as error:  # noqa: BLE001 -- 自动同步剧集组失败不得中断正常识别
+                            logger.warning(
+                                f"CTMDbA 自动加载 Emby 剧集组 {synced_group} 失败，沿用默认季集：{error}"
+                            )
                 func(meta, mediainfo, source="recognition")
                 return mediainfo
 
