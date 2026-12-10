@@ -2,12 +2,13 @@
 
 懒人自用插件集，均为运行时猴子补丁，不修改 MoviePilot 核心文件，停用即恢复原生逻辑。
 
-| 插件 ID | 名称 | 版本 | 用途 |
-|---|---|---|---|
-| `EpisodeSelectFallback` | 选集容错 | 1.0.0 | 修正站点季划分与 TMDB 不一致时的选集失败与永久暂停 |
-| `U115ChunkSizer` | 115上传分片调节 | 1.0.3 | 按目标分片数和自定义 MiB 档位调整 115 首选上传分片大小 |
+| 插件 ID | 名称 | 版本 | 索引 | 用途 |
+|---|---|---|---|---|
+| `CureTMDbAnime` | CTMDbA | 3.2.0 | `package.v3.json` | 番剧多季拆分（基于 `wikrin/moviepilot-plugins` 3.1.2 定制，支持与 `sakezerto/CureTMDbAnime` 剧集组跳过联动） |
+| `EpisodeSelectFallback` | 选集容错 | 1.0.0 | `package.v2.json` | 修正站点季划分与 TMDB 不一致时的选集失败与永久暂停 |
+| `U115ChunkSizer` | 115上传分片调节 | 1.0.3 | `package.v2.json` | 按目标分片数和自定义 MiB 档位调整 115 首选上传分片大小 |
 
-索引文件统一为 `package.v2.json` 并置 `"v3": true`：V3 宿主找不到 `package.v3.json` 时会回退读取 `package.v2.json`，`v3` 不为 `false` 才允许安装。V3 用兼容层承接旧导入路径（`app/runtime/compat/manifest.py`）：`app.log` → `app.sdk.logging`，`app.plugins._PluginBase` → `app.sdk.plugin._PluginBase`，配置页仍是 Vuetify 组件 JSON，因此同一份源码可同时供 V2 与 V3 使用。
+MoviePilot V3 会同时扫描仓库内的 `package.v3.json` 与 `package.v2.json`（兼容 `v3: true`），因此原生 V3 插件（`plugins.v3/`）与 V2/V3 通用插件（`plugins.v2/`）可在同一仓库共存。
 
 ## 安装到本地仓库
 
@@ -171,15 +172,43 @@ volumes:
 
 ---
 
+# CTMDbA · CureTMDbAnime（定制版 v3.2.0）
+
+基于上游 [`wikrin/moviepilot-plugins`](https://github.com/wikrin/moviepilot-plugins) 的 V3 插件 `CureTMDbAnime` `3.1.2` 定制，配合 [`sakezerto/CureTMDbAnime`](https://github.com/sakezerto/CureTMDbAnime)（`ghcr.io/sakezerto/curetmdbanime:latest`）的剧集组跳过与 Emby 联动功能使用。
+
+## 相对上游 3.1.2 的改动
+
+1. **剧集组跳过彻底不介入**：
+   - 新增 `ServiceController.request_mapping()`，请求 `/cache/mapping/{tmdb_id}` 时读取后端下发的 `X-CureTMDb-Bypass: true` 响应头。
+   - 当媒体自身已指定 `mediainfo.episode_group`，或后端返回 `X-CureTMDb-Bypass: true` 时，`CorrectionService.correct_meta()` 立即原样返回 `meta`，完全跳过所有修正策略（包括显式映射、下载历史季集覆写以及按播出窗口/累计集数/制作周期等启发式兜底），并在修正历史页记录为 `skipped` / `episode_group_bypass`。
+2. **短缓存快速同步**：
+   - 将 `_load_mapping` 缓存 TTL 由 2 小时缩短为 **30 秒**，并切换到独立缓存区 `CureTMDbAnime:_load_mapping_v2`（避免从 `3.1.2` 升级时复用旧缓存格式冲突）。在 Emby 增删剧集组后，后端（默认 5 秒缓存）+ 插件（30 秒缓存）最快 30 秒内自动生效，无需重启 MoviePilot。
+3. **保留原作者仓库直接升级/换源**：
+   - 保持插件 ID 为 `CureTMDbAnime`、版本号提升至 `3.2.0`（高于上游 `3.1.2`），与现有配置、历史记录及前端联邦资源完全兼容。
+   - **GitHub 源**：保留 `wikrin/moviepilot-plugins` 同时添加本仓库；若已安装旧版且已绑定原仓库，在 MoviePilot V3 插件卡片的「切换来源 / 换源」中选择 `sakezerto/MoviePilot-Plugins`（`3.2.0`）即可无损升级，现有配置自动保留。
+   - **本地仓库（`PLUGIN_LOCAL_REPO_PATHS`）**：因本地版本 `3.2.0 > 3.1.2`，MoviePilot V3 会直接优先选用本仓库的 `3.2.0` 版本。
+
+---
+
 # 目录结构
 
 ```text
 MoviePilot-Plugins/
+├── icons/
+│   └── ctmdbanime.png
 ├── package.v2.json
+├── package.v3.json
 ├── README.md
-└── plugins.v2/
-    ├── episodeselectfallback/
-    │   └── __init__.py
-    └── u115chunksizer/
-        └── __init__.py
+├── plugins.v2/
+│   ├── episodeselectfallback/
+│   │   └── __init__.py
+│   └── u115chunksizer/
+│       └── __init__.py
+└── plugins.v3/
+    └── curetmdbanime/
+        ├── __init__.py
+        ├── correction.py
+        ├── runtime.py
+        ├── ...
+        └── dist/assets/
 ```
