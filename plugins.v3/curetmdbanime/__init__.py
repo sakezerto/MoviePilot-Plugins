@@ -25,11 +25,11 @@ class CureTMDbAnime(_PluginBase):
     # 插件名称
     plugin_name = "CTMDbA"
     # 插件描述
-    plugin_desc = "将 TMDb 上被合并为一季的番剧拆分为多季（支持剧集组识别修正与 CureTMDbAnime 跳过联动）。"
+    plugin_desc = "将 TMDb 上被合并为一季的番剧拆分为多季（支持自动沿用 Emby 剧集组与 PT 乱序集号修正）。"
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/sakezerto/MoviePilot-Plugins/main/icons/ctmdbanime.png"
     # 插件版本
-    plugin_version = "3.2.1"
+    plugin_version = "3.2.2"
     # 插件作者
     plugin_author = "sakezerto"
     # 作者主页
@@ -208,8 +208,14 @@ class CureTMDbAnime(_PluginBase):
             if self._active_address == address:
                 return
             self.patch_manager.patch_build_url(address)
+            generation, history = self._history_generation, self.history
+
+            def resolve_group(tmdb_id):
+                if self._history_closed or generation != self._history_generation:
+                    return ""
+                return self.correction.resolve_synced_episode_group(tmdb_id)
+
             if self.config.enable_correction:
-                generation, history = self._history_generation, self.history
 
                 def correct(meta, mediainfo, **kwargs):
                     """
@@ -222,7 +228,15 @@ class CureTMDbAnime(_PluginBase):
                         meta, mediainfo, history=history, **kwargs
                     )
 
-                self.patch_manager.patch_meta_enhancement(correct)
+                self.patch_manager.patch_meta_enhancement(
+                    correct,
+                    episode_group_resolver=resolve_group,
+                )
+            else:
+                self.patch_manager.patch_themoviedbmodule(
+                    lambda meta, mediainfo, **kwargs: meta,
+                    episode_group_resolver=resolve_group,
+                )
             self._active_address = address
 
     def _disconnected(self):

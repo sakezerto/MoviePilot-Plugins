@@ -141,6 +141,7 @@ class ServiceController:
             raise ServiceError(f"服务接口返回 HTTP {response.status_code}，可能需要更新服务")
 
     BYPASS_HEADER = "X-CureTMDb-Bypass"
+    EPISODE_GROUP_HEADER = "X-CureTMDb-Episode-Group"
 
     def request(self, path, timeout=3, address=None):
         # 管理流量直接到配置地址，避免环境代理拦截局域网容器。
@@ -159,8 +160,8 @@ class ServiceController:
         timeout=2,
         address=None,
         episode_group: str | None = None,
-    ) -> tuple[dict, bool]:
-        """读取季集映射（可选携带剧集组 ID）并识别后端是否返回了剧集组跳过响应头。"""
+    ) -> tuple[dict, bool, str]:
+        """读取季集映射（可选携带剧集组 ID），并返回 (映射, 是否跳过, 后端同步的剧集组 ID)。"""
         group = str(episode_group or "").strip()
         path = (
             f"/cache/mapping/{tmdb_id}?episode_group={quote(group, safe='')}"
@@ -178,7 +179,8 @@ class ServiceController:
             if not isinstance(payload, dict):
                 raise ServiceError("季集映射接口响应无效")
             bypassed = str(response.headers.get(self.BYPASS_HEADER, "")).strip().lower() == "true"
-            return payload, bypassed
+            synced_group = str(response.headers.get(self.EPISODE_GROUP_HEADER, "")).strip()
+            return payload, bypassed, synced_group
 
     def target(self):
         with self.lock:

@@ -71,19 +71,19 @@ class CorrectionService:
 
     # 采用独立缓存区名（键中包含 episode_group）和 30 秒短 TTL：
     # 既可吸收搜索/订阅批量刷新的突发请求，又能在 Emby/MP 切换剧集组后快速同步。
-    @cached(region=f"{__package__}:CureTMDbAnime:_load_mapping_v3", ttl=30)
+    @cached(region=f"{__package__}:CureTMDbAnime:_load_mapping_v4", ttl=30)
     def _load_mapping(
         self,
         address: str,
         tmdb_id: int,
         generation: int,
         episode_group: str = "",
-    ) -> tuple[dict, bool]:
+    ) -> tuple[dict, bool, str]:
         """
-        按服务地址、媒体、服务启动编号和剧集组短时缓存季集映射及剧集组跳过状态，响应错误不缓存。
+        按服务地址、媒体、服务启动编号和剧集组短时缓存季集映射、跳过状态与后端同步的剧集组 ID。
         """
         # 地址、服务启动编号和剧集组进入缓存键，避免切换模式、重启或切换剧集组后复用旧映射。
-        result, bypassed = self.runtime.request_mapping(
+        result, bypassed, synced_group = self.runtime.request_mapping(
             tmdb_id,
             timeout=2,
             address=address,
@@ -101,7 +101,27 @@ class CorrectionService:
                     )
                 except (TypeError, ValueError, KeyError):
                     continue
-        return mapping, bypassed
+        return mapping, bypassed, synced_group
+
+    def resolve_synced_episode_group(self, tmdb_id: int) -> str:
+        """
+        查询 CureTMDbAnime 后端是否已同步该剧的 Emby 剧集组 ID（复用 30 秒缓存，异常时静默返回空）。
+        """
+        if not tmdb_id or not self.runtime.config:
+            return ""
+        try:
+            _, _, synced_group = self._load_mapping(
+                self.runtime.base_url,
+                int(tmdb_id),
+                self.runtime.generation,
+                "",
+            )
+            return synced_group
+        except Exception as error:  # noqa: BLE001 -- 自动同步剧集组失败不得中断识别
+            logger.debug(
+                f"查询 Emby 同步剧集组失败，沿用默认识别: tmdb_id={tmdb_id}, err={redact(str(error))}"
+            )
+            return ""
 
     @staticmethod
     def _download_history_fits_mediainfo(
@@ -215,7 +235,7 @@ class CorrectionService:
             tmdb_mapping: dict[tuple[int, int], tuple[int, int]] = {}
             bypassed = False
             if mediainfo.tmdb_id:
-                tmdb_mapping, bypassed = self._load_mapping(
+                tmdb_mapping, bypassed, _ = self._load_mapping(
                     self.runtime.base_url,
                     mediainfo.tmdb_id,
                     self.runtime.generation,
