@@ -1,0 +1,20 @@
+{
+  "CureTMDbAnime": {
+    "name": "CTMDbA",
+    "description": "将 TMDb 上被合并为一季的番剧拆分为多季（支持与 CureTMDbAnime 剧集组跳过联动，跳过后不执行启发式改写）。",
+    "labels": "整理, 刮削, 识别",
+    "version": "3.2.0",
+    "system_version": ">=3.1.5",
+    "icon": "https://raw.githubusercontent.com/sakezerto/MoviePilot-Plugins/main/icons/ctmdbanime.png",
+    "author": "sakezerto",
+    "level": 1,
+    "history": {
+      "3.2.0": "- 基于上游 wikrin/moviepilot-plugins 3.1.2 定制\n- 与 sakezerto/CureTMDbAnime 剧集组跳过功能联动：识别后端 X-CureTMDb-Bypass: true 响应头以及媒体自带 episode_group，命中时直接跳过全部季集修正策略（含启发式兜底与下载历史覆写）并在历史页记为 episode_group_bypass\n- 将 /cache/mapping/{tmdb_id} 映射缓存由 2 小时缩短为 30 秒并使用独立缓存区，Emby 增删剧集组后最快 30 秒内自动同步\n- 兼容 Python 3.12~3.14 异常捕获语法",
+      "3.1.2": "- fix: [#53](https://github.com/wikrin/MoviePilot-Plugins/issues/55)\n- 支持配置分季参照源优先级\n- 更新CureTMDbAnime至 [v1.5.2](https://github.com/wikrin/CureTMDbAnime/releases/tag/v1.5.2)",
+      "3.1.1": "兼容核心 Bangumi/TMDB 地址的域名与完整 URL 写法；二进制下载支持 GitHub 代理。",
+      "3.1.0": "界面重构，支持外部服务、修正历史、实时日志与上游监测，完善季集修正逻辑。",
+      "3.0.1": "配置模型增加 tvdb_api_url",
+      "3.0.0": "迁移至 V3 SDK 与模块布局"
+    }
+  }
+}
