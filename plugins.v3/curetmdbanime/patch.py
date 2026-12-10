@@ -348,15 +348,46 @@ class MonkeyPatchManager:
         )
 
     def patch_themoviedbmodule(self, func):
+        """
+        优先补丁 `_build_media_info_result` 与 `_async_build_media_info_result`，
+        确保剧集组季集信息填充完成后再执行 CTMDbA 元数据修正；缺失时回退到 `_build_media_info_base`。
+        """
+        has_sync_result = hasattr(TheMovieDbModule, "_build_media_info_result")
+        has_async_result = hasattr(TheMovieDbModule, "_async_build_media_info_result")
+        if not has_sync_result and not has_async_result:
+            original_build_media_info_base = TheMovieDbModule._build_media_info_base
 
-        original_build_media_info_base = TheMovieDbModule._build_media_info_base
+            def new_build_media_info_base(instance, info, meta, tmdbid: int | None):
+                mediainfo = original_build_media_info_base(instance, info, meta, tmdbid)
+                func(meta, mediainfo, source="recognition")
+                return mediainfo
 
-        def new_build_media_info_base(instance, info, meta, tmdbid: int | None):
-            mediainfo = original_build_media_info_base(instance, info, meta, tmdbid)
-            func(meta, mediainfo, source="recognition")
-            return mediainfo
+            self.patch(TheMovieDbModule, "_build_media_info_base", new_build_media_info_base)
+            return
 
-        self.patch(TheMovieDbModule, "_build_media_info_base", new_build_media_info_base)
+        if has_sync_result:
+            original_build_media_info_result = TheMovieDbModule._build_media_info_result
+
+            def new_build_media_info_result(instance, info, meta, tmdbid, episode_group, group_seasons):
+                mediainfo = original_build_media_info_result(
+                    instance, info, meta, tmdbid, episode_group, group_seasons
+                )
+                func(meta, mediainfo, source="recognition")
+                return mediainfo
+
+            self.patch(TheMovieDbModule, "_build_media_info_result", new_build_media_info_result)
+
+        if has_async_result:
+            original_async_build_media_info_result = TheMovieDbModule._async_build_media_info_result
+
+            async def new_async_build_media_info_result(instance, info, meta, tmdbid, episode_group, group_seasons):
+                mediainfo = await original_async_build_media_info_result(
+                    instance, info, meta, tmdbid, episode_group, group_seasons
+                )
+                func(meta, mediainfo, source="recognition")
+                return mediainfo
+
+            self.patch(TheMovieDbModule, "_async_build_media_info_result", new_async_build_media_info_result)
 
     def is_patched(self):
 

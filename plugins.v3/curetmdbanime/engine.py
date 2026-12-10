@@ -519,14 +519,33 @@ class RangeDecisionEngine:
         show_context: ShowContext,
         original_range: EpisodeRange,
     ) -> tuple[AdjustmentCandidate, ...]:
-        """将越过当前逻辑季上限的集号解释为全作累计集序。"""
+        """将越过当前逻辑季上限（或缺失季超出单周期上限）的集号解释为全作累计集序。"""
         if original_range.intra_season_length is None:
             return ()
 
         season_episodes = show_context.season_episodes.get(original_range.begin_season, [])
         known_max_episode = max(season_episodes) if season_episodes else None
-        if known_max_episode is None or original_range.begin_episode <= known_max_episode:
-            return ()
+        if known_max_episode is not None:
+            if original_range.begin_episode <= known_max_episode:
+                return ()
+            reason_summary = "原始集号超过当前逻辑季已知范围, 按全作累计集数定位目标范围"
+            detail = (
+                f"逻辑季={original_range.begin_season}, "
+                f"已知最大集={known_max_episode}, "
+                f"累计集窗口={original_range.begin_episode}-{original_range.begin_episode + original_range.intra_season_length - 1}"
+            )
+        else:
+            # PT 资源带季号且集数连续（如 S02E13 / S03E25），但目标结构中不存在该季：
+            # 仅当起始集号大于已知最大制作周期长度时才按累计集序定位，避免与相对集号（如 S02E05）混淆。
+            max_cycle_len = max((len(cycle.points) for cycle in show_context.production_cycles), default=0)
+            if max_cycle_len <= 0 or original_range.begin_episode <= max_cycle_len:
+                return ()
+            reason_summary = "原始季号不在目标结构中且集号超过单周期上限, 按全作累计集数定位目标范围"
+            detail = (
+                f"缺失逻辑季={original_range.begin_season}, "
+                f"最大周期集数={max_cycle_len}, "
+                f"累计集窗口={original_range.begin_episode}-{original_range.begin_episode + original_range.intra_season_length - 1}"
+            )
 
         begin_absolute = original_range.begin_episode
         end_absolute = begin_absolute + original_range.intra_season_length - 1
@@ -541,12 +560,8 @@ class RangeDecisionEngine:
                 target_range=EpisodeRange(begin=target_begin, end=target_end),
                 strategy=self._ABSOLUTE_EPISODE_STRATEGY,
                 strategy_name="累计集数定位",
-                reason_summary="原始集号超过当前逻辑季已知范围, 按全作累计集数定位目标范围",
-                detail=(
-                    f"逻辑季={original_range.begin_season}, "
-                    f"已知最大集={known_max_episode}, "
-                    f"累计集窗口={begin_absolute}-{end_absolute}"
-                ),
+                reason_summary=reason_summary,
+                detail=detail,
             ),
         )
 
@@ -1275,11 +1290,36 @@ class MetaCorrectionUseCase:
         last_episode, last_air_date = parse_tmdb_episode(tmdb_info.get("last_episode_to_air"))
         next_episode, next_air_date = parse_tmdb_episode(mediainfo.next_episode_to_air)
 
+        def season_info_number(item: object) -> int:
+            if not isinstance(item, dict):
+                return 0
+            season_num = item.get("season_number")
+            if isinstance(season_num, int):
+                return season_num
+            order_num = item.get("order")
+            return order_num if isinstance(order_num, int) else 0
+
+        def season_info_start_date(item: object) -> date | None:
+            if not isinstance(item, dict):
+                return None
+            direct = _coerce_date(item.get("air_date"))
+            if direct is not None:
+                return direct
+            inline = item.get("episodes")
+            if not isinstance(inline, list):
+                return None
+            dates = [
+                d
+                for ep in inline
+                if isinstance(ep, dict) and (d := _coerce_date(ep.get("air_date"))) is not None
+            ]
+            return min(dates) if dates else None
+
         production_cycles: list[ProductionCycle] = []
-        season_info = sorted(mediainfo.season_info, key=lambda item: item.get("season_number", 0))
+        season_info = sorted(mediainfo.season_info, key=season_info_number)
         for info_index, info in enumerate(season_info):
-            season = info.get("season_number")
-            if not isinstance(season, int) or season < 1:
+            season = season_info_number(info)
+            if season < 1:
                 continue
 
             absolutes = sorted(
@@ -1289,24 +1329,29 @@ class MetaCorrectionUseCase:
             if not absolutes:
                 continue
 
-            air_date = _coerce_date(info.get("air_date"))
+            air_date = season_info_start_date(info)
             next_season_start = (
-                _coerce_date(season_info[info_index + 1].get("air_date")) if info_index + 1 < len(season_info) else None
+                season_info_start_date(season_info[info_index + 1]) if info_index + 1 < len(season_info) else None
             )
             if next_season_start is not None and (air_date is None or next_season_start > air_date):
                 end_air_date = next_season_start - timedelta(days=1)
             else:
                 end_air_date = next_air_date or last_air_date or air_date
             season_points = tuple(point for _, point in absolutes)
+            inline_episodes = info.get("episodes") if isinstance(info, dict) and isinstance(info.get("episodes"), list) else None
             episode_loader = getattr(self.decision_engine, "episode_loader", None)
             loaded_episodes = (
-                episode_loader(
-                    tmdbid=mediainfo.tmdb_id,
-                    season=season,
-                    episode_group=mediainfo.episode_group,
+                inline_episodes
+                if inline_episodes
+                else (
+                    episode_loader(
+                        tmdbid=mediainfo.tmdb_id,
+                        season=season,
+                        episode_group=mediainfo.episode_group,
+                    )
+                    if needs_cycle_inference and callable(episode_loader)
+                    else None
                 )
-                if needs_cycle_inference and callable(episode_loader)
-                else None
             )
             production_cycles.extend(
                 self._build_season_production_cycles(

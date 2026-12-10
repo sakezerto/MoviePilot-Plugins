@@ -69,17 +69,26 @@ class CorrectionService:
             production_cycle_gap_days=config.production_cycle_gap_days,
         )
 
-    # 采用独立缓存区名（避免从 3.1.2 升级时与旧 dict 缓存冲突）和 30 秒短 TTL：
-    # 既可吸收搜索/订阅批量刷新的突发请求，又能在 Emby 增删剧集组后快速同步。
-    @cached(region=f"{__package__}:CureTMDbAnime:_load_mapping_v2", ttl=30)
-    def _load_mapping(self, address: str, tmdb_id: int, generation: int) -> tuple[dict, bool]:
+    # 采用独立缓存区名（键中包含 episode_group）和 30 秒短 TTL：
+    # 既可吸收搜索/订阅批量刷新的突发请求，又能在 Emby/MP 切换剧集组后快速同步。
+    @cached(region=f"{__package__}:CureTMDbAnime:_load_mapping_v3", ttl=30)
+    def _load_mapping(
+        self,
+        address: str,
+        tmdb_id: int,
+        generation: int,
+        episode_group: str = "",
+    ) -> tuple[dict, bool]:
         """
-        按服务地址、媒体和服务启动编号短时缓存季集映射及剧集组跳过状态，响应错误不缓存。
+        按服务地址、媒体、服务启动编号和剧集组短时缓存季集映射及剧集组跳过状态，响应错误不缓存。
         """
-        # 地址和服务启动编号进入缓存键，避免切换模式或重启后复用旧服务映射。
-        result, bypassed = self.runtime.request_mapping(tmdb_id, timeout=2, address=address)
-        if bypassed:
-            return {}, True
+        # 地址、服务启动编号和剧集组进入缓存键，避免切换模式、重启或切换剧集组后复用旧映射。
+        result, bypassed = self.runtime.request_mapping(
+            tmdb_id,
+            timeout=2,
+            address=address,
+            episode_group=episode_group or None,
+        )
         mapping = {}
         for season, episodes in result.items():
             if not isinstance(episodes, dict):
@@ -92,7 +101,28 @@ class CorrectionService:
                     )
                 except (TypeError, ValueError, KeyError):
                     continue
-        return mapping, False
+        return mapping, bypassed
+
+    @staticmethod
+    def _download_history_fits_mediainfo(
+        seasons: list[int],
+        episodes: list[int],
+        mediainfo: MediaInfo,
+    ) -> bool:
+        """
+        校验下载历史中的季集是否落在当前目标媒体季集结构内，
+        避免切换剧集组或跳过 CureTMDb 后被旧下载历史强行覆写为越界季集。
+        """
+        if not seasons or not episodes or not mediainfo.seasons:
+            return True
+        for season in seasons:
+            valid_episodes = mediainfo.seasons.get(season)
+            if not valid_episodes:
+                return False
+            valid_set = set(valid_episodes)
+            if any(episode not in valid_set for episode in episodes):
+                return False
+        return True
 
     def _record(
         self,
@@ -168,10 +198,6 @@ class CorrectionService:
                 downloadhistory.torrent_description if downloadhistory is not None else meta.subtitle or ""
             )
 
-            if getattr(mediainfo, "episode_group", None):
-                reason, strategy = "媒体已指定剧集组，CTMDbA 不介入", "episode_group_bypass"
-                return meta
-
             if meta.apply_words and any(" >> " in word and " <> " in word for word in meta.apply_words):
                 reason = "已应用季集偏移识别词，跳过重复调整"
                 return meta
@@ -185,26 +211,36 @@ class CorrectionService:
                 reason = "资源未解析出集号，跳过季集修正"
                 return meta
 
+            episode_group = str(getattr(mediainfo, "episode_group", "") or "").strip()
             tmdb_mapping: dict[tuple[int, int], tuple[int, int]] = {}
+            bypassed = False
             if mediainfo.tmdb_id:
                 tmdb_mapping, bypassed = self._load_mapping(
                     self.runtime.base_url,
                     mediainfo.tmdb_id,
                     self.runtime.generation,
+                    episode_group,
                 )
-                if bypassed:
-                    reason, strategy = "后端已标记剧集组跳过，CTMDbA 不介入", "episode_group_bypass"
-                    return meta
-
-            if has_download_history_range:
-                meta.set_season([int(x) for x in re.findall(r"\d+", downloadhistory.seasons)])
-                meta.set_episode([int(x) for x in re.findall(r"\d+", downloadhistory.episodes)])
-                result = "changed" if before != meta.season_episode else "unchanged"
-                reason, strategy = "使用下载历史记录的季集值", "download_history"
-                return meta
 
             if not mediainfo.seasons and (info := self.chain.tmdb_info(mediainfo.tmdb_id, mtype=mediainfo.type)):
                 mediainfo = MediaInfo(tmdb_info=info)
+                if episode_group and not getattr(mediainfo, "episode_group", None):
+                    mediainfo.episode_group = episode_group
+
+            if has_download_history_range:
+                dl_seasons = [int(x) for x in re.findall(r"\d+", downloadhistory.seasons)]
+                dl_episodes = [int(x) for x in re.findall(r"\d+", downloadhistory.episodes)]
+                if (
+                    not (bypassed or episode_group)
+                    or self._download_history_fits_mediainfo(dl_seasons, dl_episodes, mediainfo)
+                    or not meta.episode_list
+                ):
+                    meta.set_season(dl_seasons)
+                    meta.set_episode(dl_episodes)
+                    result = "changed" if before != meta.season_episode else "unchanged"
+                    reason, strategy = "使用下载历史记录的季集值", "download_history"
+                    return meta
+
             pubdate = self.patch_manager.get_torrent_pubdate(
                 title=resource_title,
                 description=resource_subtitle,

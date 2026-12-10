@@ -13,6 +13,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 from anyio import CancelScope
@@ -152,9 +153,20 @@ class ServiceController:
             self.check_response(response, path)
             return response.json()
 
-    def request_mapping(self, tmdb_id: int, timeout=2, address=None) -> tuple[dict, bool]:
-        """读取季集映射并识别后端是否返回了剧集组跳过响应头。"""
-        path = f"/cache/mapping/{tmdb_id}"
+    def request_mapping(
+        self,
+        tmdb_id: int,
+        timeout=2,
+        address=None,
+        episode_group: str | None = None,
+    ) -> tuple[dict, bool]:
+        """读取季集映射（可选携带剧集组 ID）并识别后端是否返回了剧集组跳过响应头。"""
+        group = str(episode_group or "").strip()
+        path = (
+            f"/cache/mapping/{tmdb_id}?episode_group={quote(group, safe='')}"
+            if group
+            else f"/cache/mapping/{tmdb_id}"
+        )
         with self.lock:
             url = (address or self.base_url) + path
             headers = self.management_headers(path, self.token)
