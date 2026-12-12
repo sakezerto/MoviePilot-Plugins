@@ -4,7 +4,7 @@
 
 | 插件 ID | 名称 | 版本 | 索引 | 用途 |
 |---|---|---|---|---|
-| `CureTMDbAnime` | CTMDbA | 3.2.4 | `package.v3.json` | 番剧多季拆分（基于 `wikrin/moviepilot-plugins` 3.1.2 定制，支持自动沿用 Emby 剧集组与 PT 乱序集号识别） |
+| `CureTMDbAnime` | CTMDbA | 3.2.5 | `package.v3.json` | 番剧多季拆分（基于 `wikrin/moviepilot-plugins` 3.1.2 定制，支持自动沿用 Emby 剧集组与 PT 乱序集号识别） |
 | `U115ChunkSizer` | 115上传分片调节 | 1.0.3 | `package.v2.json` | 按目标分片数和自定义 MiB 档位调整 115 首选上传分片大小 |
 
 MoviePilot V3 会同时扫描仓库内的 `package.v3.json` 与 `package.v2.json`（兼容 `v3: true`），因此原生 V3 插件（`plugins.v3/`）与 V2/V3 通用插件（`plugins.v2/`）可在同一仓库共存。
@@ -79,7 +79,7 @@ volumes:
 
 ---
 
-# CTMDbA · CureTMDbAnime（定制版 v3.2.4）
+# CTMDbA · CureTMDbAnime（定制版 v3.2.5）
 
 基于上游 [`wikrin/moviepilot-plugins`](https://github.com/wikrin/moviepilot-plugins) 的 V3 插件 `CureTMDbAnime` `3.1.2` 定制，配合 [`sakezerto/CureTMDbAnime`](https://github.com/sakezerto/CureTMDbAnime)（`ghcr.io/sakezerto/curetmdbanime:latest`）的剧集组跳过与 Emby 联动功能使用。
 
@@ -87,7 +87,7 @@ volumes:
 
 1. **自动沿用 Emby 剧集组（只在 Emby 设一次，MP 无需重复配置）**：
    - 后端将 Emby 同步到的剧集组 ID 通过响应头 `X-CureTMDb-Episode-Group` 下发给插件。
-   - MoviePilot 执行识别 / 手动整理 / 自动整理 / 搜索时，若用户未在 MP 手动指定剧集组，插件自动调用 MP 原生 `get_tv_group_seasons` + `_fill_group_season_info` 注入 Emby 的剧集组，随后紧接执行 CTMDbA 全套 PT 集号识别修正，直接按 Emby 的剧集组重命名入库。
+   - MoviePilot 执行识别 / 手动整理 / 自动整理 / 搜索 / 订阅匹配时，若用户未在 MP 手动指定剧集组，插件自动注入 Emby 剧集组（包括订阅匹配中被核心 `.clear()` 清空季集的缓存 `MediaInfo` 也会自动恢复剧集组季集），随后紧接执行 CTMDbA 全套 PT 集号识别修正。
    - 若你在 MP 中手动另选了剧集组，仍优先以 MP 手选为准；在 Emby 清空剧集组后自动恢复 CureTMDb 分季。
 2. **剧集组场景下保留全套 CTMDbA 识别引擎（应对 PT 站各种分季乱象）**：
    - 后端跳过 CureTMDb 虚拟分季（保证 Emby 剧集组刮削不被干扰），同时在拦截 `/3/tv/episode_group/{id}` 时自动提取并持久化**安全剧集组逐集映射**（仅映射与剧集组有效季集点不冲突的原 TMDB 集点，不误伤已按剧集组正确命名的资源）。
@@ -95,15 +95,15 @@ volumes:
      - 压根不分季、纯粹集数连续（如 `S01E13` / `E13`）→ 显式映射 / 累计集数定位
      - 集数连续但也分季度（如 `S02E13`、`S03E25`）→ 累计集数定位（含缺失季连续集号增强）
      - 集数不连续、分季度与目标不同（如 `S02E05`、`S03E05` 或无季号）→ 制作周期定位 / 播出窗口推断
-3. **修复上游 CTMDbA 在剧集组、混合命名与多集整理下的缺陷**：
+3. **修复上游 CTMDbA 在剧集组、混合命名、订阅匹配与多集整理下的缺陷**：
    - `patch.py`：识别钩子改为补丁 `TheMovieDbModule._build_media_info_result` 与 `_async_build_media_info_result`（在剧集组季集填充**之后**触发）；整理钩子透传 `task.manual`，避免手动整理被旧下载历史强行覆写。
-   - `engine.py`：兼容 MoviePilot 剧集组 `season_info`（`order` 与内联 `episodes[].air_date`）；保护整季合集不被 `normalize_episode_range` 误截为单集（如 `12+13` 下的 `S02E01-E13`、`S02E13-E25`）；支持终点越界连续合集（`S02E13-E25` → `S02E01-E13`）与带发种时间的边界碰撞消歧（`S02E13` → `S02E01`）；不再对标题明写 `S01` / `第一季` 的补档单集按播出窗口改季；防御首日多集连播且 TMDB 未录全时反向跳回更早季。
+   - `engine.py`：兼容 MoviePilot 剧集组 `season_info`（`order` 与内联 `episodes[].air_date`）；保护整季合集不被 `normalize_episode_range` 误截为单集（如 `12+13` 下的 `S02E01-E13`、`S02E13-E25`）；支持终点越界连续合集（`S02E13-E25` → `S02E01-E13`）与带发种时间的边界碰撞消歧（`S02E13` → `S02E01`）；不再对标题明写 `S01` / `第一季` 的补档单集按播出窗口改季；防御首日多集连播且 TMDB 未录全时反向跳回更早季；修复 `production_cycle` 将缺失的高季号（如 `S03`）错误映射到第 1 制作周期（`S01`）的缺陷。
 4. **短缓存与多集下载历史保护**：
    - 将 `_load_mapping` 缓存 TTL 由 2 小时缩短为 **30 秒**并纳入 `episode_group` 作为缓存键；整理阶段仅在单集种子或集数长度一致的合并单文件时整体沿用下载历史，彻底避免首日连播/合集种子（如 `E01-E02`、`E01-E04`）把包内每个单集文件覆写成同一范围互相覆盖，并过滤切换剧集组前遗留的越界旧记录。
 5. **保留原作者仓库直接升级/换源**：
-   - 保持插件 ID 为 `CureTMDbAnime`、版本号提升至 `3.2.4`（高于上游 `3.1.2`），与现有配置、历史记录及前端联邦资源完全兼容。
-   - **GitHub 源**：保留 `wikrin/moviepilot-plugins` 同时添加本仓库；若已安装旧版且已绑定原仓库，在 MoviePilot V3 插件卡片的「切换来源 / 换源」中选择 `sakezerto/MoviePilot-Plugins`（`3.2.4`）即可无损升级，现有配置自动保留。
-   - **本地仓库（`PLUGIN_LOCAL_REPO_PATHS`）**：因本地版本 `3.2.4 > 3.1.2`，MoviePilot V3 会直接优先选用本仓库的 `3.2.4` 版本。
+   - 保持插件 ID 为 `CureTMDbAnime`、版本号提升至 `3.2.5`（高于上游 `3.1.2`），与现有配置、历史记录及前端联邦资源完全兼容。
+   - **GitHub 源**：保留 `wikrin/moviepilot-plugins` 同时添加本仓库；若已安装旧版且已绑定原仓库，在 MoviePilot V3 插件卡片的「切换来源 / 换源」中选择 `sakezerto/MoviePilot-Plugins`（`3.2.5`）即可无损升级，现有配置自动保留。
+   - **本地仓库（`PLUGIN_LOCAL_REPO_PATHS`）**：因本地版本 `3.2.5 > 3.1.2`，MoviePilot V3 会直接优先选用本仓库的 `3.2.5` 版本。
 
 ---
 

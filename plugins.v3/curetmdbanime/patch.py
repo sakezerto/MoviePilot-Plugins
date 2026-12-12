@@ -287,7 +287,25 @@ class MonkeyPatchManager:
 
             # app/chain/subscribe/match.py: _record_match_resource(_context, "rejected", "季、集范围不符合订阅")
             if decision == "rejected" and reason == "季、集范围不符合订阅":
-                func(context.meta_info, context.media_info, source="subscription")
+                target_mediainfo = context.media_info
+                try:
+                    caller_mediainfo = sys._getframe(1).f_locals.get("mediainfo")
+                    if (
+                        caller_mediainfo is not None
+                        and getattr(caller_mediainfo, "tmdb_id", None)
+                        == getattr(context.media_info, "tmdb_id", None)
+                        and (
+                            getattr(caller_mediainfo, "episode_group", None)
+                            or (
+                                getattr(caller_mediainfo, "seasons", None)
+                                and not getattr(context.media_info, "seasons", None)
+                            )
+                        )
+                    ):
+                        target_mediainfo = caller_mediainfo
+                except Exception:  # noqa: BLE001 -- 无法读取调用帧时回退候选 media_info
+                    pass
+                func(context.meta_info, target_mediainfo, source="subscription")
 
             return original_record_match_resource(context, decision, reason)
 

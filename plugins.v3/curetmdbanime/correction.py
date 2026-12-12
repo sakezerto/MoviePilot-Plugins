@@ -124,6 +124,60 @@ class CorrectionService:
             return ""
 
     @staticmethod
+    def _apply_episode_group_seasons(mediainfo: MediaInfo, episode_group: str) -> bool:
+        """
+        在重建被 clear() 的 MediaInfo 时，同步恢复剧集组季集结构，
+        避免回退为原生 TMDB 单季结构导致 subscription 阶段误触发 production_cycle 改写。
+        """
+        if not episode_group:
+            return False
+        try:
+            from app.chain.tmdb import TmdbChain
+
+            group_seasons = TmdbChain().tmdb_group_seasons(episode_group) or []
+        except Exception as error:  # noqa: BLE001 -- 拉取剧集组季集失败不得中断修正
+            logger.debug(f"恢复剧集组季集失败: episode_group={episode_group}, err={redact(str(error))}")
+            return False
+
+        seasons: dict[int, list[int]] = {}
+        season_info: list[dict] = []
+        for item in group_seasons:
+            if isinstance(item, dict):
+                season_num = item.get("season_number") or item.get("order")
+                ep_count = item.get("episode_count")
+                inline_eps = item.get("episodes") if isinstance(item.get("episodes"), list) else None
+                if ep_count is None and inline_eps is not None:
+                    ep_count = len(inline_eps)
+                air_date = item.get("air_date")
+                name = item.get("name")
+            else:
+                season_num = getattr(item, "season_number", None)
+                ep_count = getattr(item, "episode_count", None)
+                inline_eps = None
+                air_date = getattr(item, "air_date", None)
+                name = getattr(item, "name", None)
+            if not isinstance(season_num, int) or season_num < 1 or not isinstance(ep_count, int) or ep_count < 1:
+                continue
+            seasons[season_num] = list(range(1, ep_count + 1))
+            info_entry = {
+                "season_number": season_num,
+                "name": name,
+                "episode_count": ep_count,
+                "air_date": air_date,
+            }
+            if inline_eps:
+                info_entry["episodes"] = inline_eps
+            season_info.append(info_entry)
+
+        if not seasons:
+            return False
+        mediainfo.seasons = seasons
+        mediainfo.number_of_seasons = len(seasons)
+        mediainfo.season_info = season_info
+        mediainfo.episode_group = episode_group
+        return True
+
+    @staticmethod
     def _parse_history_numbers(raw: str | None) -> tuple[list[int], bool]:
         """
         将下载历史中的季/集字符串（如 E01、E01-E02、E01-E04、E01,E03、S05）展开为有序正整数列表，
@@ -274,18 +328,37 @@ class CorrectionService:
             episode_group = str(getattr(mediainfo, "episode_group", "") or "").strip()
             tmdb_mapping: dict[tuple[int, int], tuple[int, int]] = {}
             bypassed = False
+            synced_group = ""
             if mediainfo.tmdb_id:
-                tmdb_mapping, bypassed, _ = self._load_mapping(
+                tmdb_mapping, bypassed, synced_group = self._load_mapping(
                     self.runtime.base_url,
                     mediainfo.tmdb_id,
                     self.runtime.generation,
                     episode_group,
                 )
+                if not episode_group and synced_group:
+                    episode_group = synced_group
+                    tmdb_mapping, bypassed, _ = self._load_mapping(
+                        self.runtime.base_url,
+                        mediainfo.tmdb_id,
+                        self.runtime.generation,
+                        episode_group,
+                    )
 
-            if not mediainfo.seasons and (info := self.chain.tmdb_info(mediainfo.tmdb_id, mtype=mediainfo.type)):
+            needs_group_rebuild = bool(
+                episode_group
+                and (
+                    not mediainfo.seasons
+                    or str(getattr(mediainfo, "episode_group", "") or "").strip() != episode_group
+                )
+            )
+            if (not mediainfo.seasons or needs_group_rebuild) and (
+                info := self.chain.tmdb_info(mediainfo.tmdb_id, mtype=mediainfo.type)
+            ):
                 mediainfo = MediaInfo(tmdb_info=info)
-                if episode_group and not getattr(mediainfo, "episode_group", None):
-                    mediainfo.episode_group = episode_group
+                if episode_group:
+                    if not self._apply_episode_group_seasons(mediainfo, episode_group):
+                        mediainfo.episode_group = episode_group
 
             if has_download_history_range and len(dl_seasons) == 1:
                 history_fits = (
