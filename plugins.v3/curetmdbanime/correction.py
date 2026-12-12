@@ -124,6 +124,36 @@ class CorrectionService:
             return ""
 
     @staticmethod
+    def _parse_history_numbers(raw: str | None) -> tuple[list[int], bool]:
+        """
+        将下载历史中的季/集字符串（如 E01、E01-E02、E01-E04、E01,E03、S05）展开为有序正整数列表，
+        并标记该列表是否构成单个连续区间。
+        """
+        text = str(raw or "").strip()
+        if not text:
+            return [], False
+        numbers: set[int] = set()
+        for segment in re.split(r"[,，、;；]+", text):
+            segment = segment.strip()
+            if not segment:
+                continue
+            range_match = re.fullmatch(r"[SEse]*0*(\d+)\s*[-~～]\s*[SEse]*0*(\d+)", segment)
+            if range_match:
+                start, end = int(range_match.group(1)), int(range_match.group(2))
+                if 1 <= start <= end and end - start <= 2000:
+                    numbers.update(range(start, end + 1))
+                continue
+            for token in re.findall(r"\d+", segment):
+                val = int(token)
+                if val >= 1:
+                    numbers.add(val)
+        ordered = sorted(numbers)
+        if not ordered:
+            return [], False
+        is_contiguous = ordered == list(range(ordered[0], ordered[-1] + 1))
+        return ordered, is_contiguous
+
+    @staticmethod
     def _download_history_fits_mediainfo(
         seasons: list[int],
         episodes: list[int],
@@ -189,12 +219,14 @@ class CorrectionService:
         downloadhistory: DownloadHistory | None = None,
         source: str = "unknown",
         history: HistoryStore | None = None,
+        manual: bool = False,
     ) -> MetaBase:
         """
         修正目标动画；符合记录条件后才保存本次处理结果。
 
         :param downloadhistory: 下载历史或字段兼容的只读快照
         :param history: 生产钩子在本次修正开始时捕获的历史记录对象；未传入时使用当前对象
+        :param manual: 是否为手动整理任务；手动整理时不被旧下载历史的季集强行覆写
         :return: 原元数据对象；资格检查、修正和历史保存异常均不向外传播
         """
         admitted = False
@@ -222,12 +254,20 @@ class CorrectionService:
                 reason = "已应用季集偏移识别词，跳过重复调整"
                 return meta
 
-            has_download_history_range = bool(
-                downloadhistory is not None
-                and getattr(downloadhistory, "seasons", None)
-                and getattr(downloadhistory, "episodes", None)
+            dl_seasons, _ = (
+                self._parse_history_numbers(getattr(downloadhistory, "seasons", None))
+                if downloadhistory is not None and not manual
+                else ([], False)
             )
-            if not has_download_history_range and not meta.episode_list:
+            dl_episodes, dl_episodes_contiguous = (
+                self._parse_history_numbers(getattr(downloadhistory, "episodes", None))
+                if downloadhistory is not None and not manual
+                else ([], False)
+            )
+            has_download_history_range = bool(dl_seasons and dl_episodes)
+            file_episodes = list(meta.episode_list or [])
+            can_fill_missing_episode = len(dl_seasons) == 1 and len(dl_episodes) == 1
+            if not file_episodes and not can_fill_missing_episode:
                 reason = "资源未解析出集号，跳过季集修正"
                 return meta
 
@@ -247,18 +287,42 @@ class CorrectionService:
                 if episode_group and not getattr(mediainfo, "episode_group", None):
                     mediainfo.episode_group = episode_group
 
-            if has_download_history_range:
-                dl_seasons = [int(x) for x in re.findall(r"\d+", downloadhistory.seasons)]
-                dl_episodes = [int(x) for x in re.findall(r"\d+", downloadhistory.episodes)]
-                if (
+            if has_download_history_range and len(dl_seasons) == 1:
+                history_fits = (
                     not (bypassed or episode_group)
                     or self._download_history_fits_mediainfo(dl_seasons, dl_episodes, mediainfo)
-                    or not meta.episode_list
-                ):
+                )
+                # 仅当下载历史与当前单文件一一对应时（单集种子，或集数长度完全一致的单文件多集合并视频）
+                # 才整体覆写季集；避免首日多集连播/合集种子的下载历史把每个单集文件全改成 E01-E02 互相覆盖。
+                direct_history_match = dl_episodes_contiguous and (
+                    (len(dl_episodes) == 1 and len(file_episodes) <= 1)
+                    or (len(dl_episodes) > 1 and len(file_episodes) == len(dl_episodes))
+                )
+                if direct_history_match and (history_fits or not file_episodes):
                     meta.set_season(dl_seasons)
                     meta.set_episode(dl_episodes)
                     result = "changed" if before != meta.season_episode else "unchanged"
                     reason, strategy = "使用下载历史记录的季集值", "download_history"
+                    return meta
+
+                # 多集种子包内若单文件本身未写季号且集号落在下载历史相对集范围内（且不与连续映射冲突），
+                # 仅安全沿用下载历史的季号，保留当前文件自己的集号。
+                dl_episode_set = set(dl_episodes)
+                if (
+                    len(dl_episodes) > 1
+                    and history_fits
+                    and getattr(meta, "begin_season", None) is None
+                    and file_episodes
+                    and all(ep in dl_episode_set for ep in file_episodes)
+                    and all(tmdb_mapping.get((1, ep), (1, ep)) == (1, ep) for ep in file_episodes)
+                    and (
+                        not mediainfo.seasons.get(1)
+                        or all(ep <= max(mediainfo.seasons[1]) for ep in file_episodes)
+                    )
+                ):
+                    meta.set_season(dl_seasons)
+                    result = "changed" if before != meta.season_episode else "unchanged"
+                    reason, strategy = "沿用多集下载历史的季号，保留单文件集号", "download_history_season"
                     return meta
 
             pubdate = self.patch_manager.get_torrent_pubdate(
