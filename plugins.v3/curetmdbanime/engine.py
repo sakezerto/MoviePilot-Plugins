@@ -752,6 +752,9 @@ class RangeDecisionEngine:
         begin_index = original_range.begin_episode
         end_index = begin_index + original_range.intra_season_length - 1
         candidates: list[AdjustmentCandidate] = []
+        cycle_ordinals = {
+            id(cycle): idx for idx, cycle in enumerate(show_context.production_cycles, start=1)
+        }
         eligible_cycles = show_context.production_cycles
         if release_info.release_date is not None:
             matched_cycle, _ = self._find_cycle_by_release_date(
@@ -762,6 +765,10 @@ class RangeDecisionEngine:
                 eligible_cycles = (matched_cycle,)
 
         for cycle in eligible_cycles:
+            # 缺失季号 S_N（如 S03）只能映射到作品第 N 个及之后的制作周期，
+            # 绝不允许回落到第 1 周期（如把 S03E08/S03E11 误改写为 S01E08/S01E11）。
+            if cycle_ordinals.get(id(cycle), 0) < original_range.begin_season:
+                continue
             if begin_index < 1 or end_index > len(cycle.points):
                 continue
             target_points = cycle.points[begin_index - 1 : end_index]
