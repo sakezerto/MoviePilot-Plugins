@@ -339,7 +339,13 @@ class MonkeyPatchManager:
 
         def new_build_planning_input(instance, task, *args, **kwargs):
             # 防止内存共享, 赋值新对象
-            task.meta = func(task.meta, task.mediainfo, downloadhistory=task.download_history, source="transfer")
+            task.meta = func(
+                task.meta,
+                task.mediainfo,
+                downloadhistory=task.download_history,
+                source="transfer",
+                manual=bool(getattr(task, "manual", False)),
+            )
             return original_build_planning_input(instance, task, *args, **kwargs)
 
         self.patch(

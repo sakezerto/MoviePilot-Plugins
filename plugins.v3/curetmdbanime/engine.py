@@ -637,6 +637,13 @@ class RangeDecisionEngine:
 
         if known_max_episode is not None:
             if original_range.begin_episode > known_max_episode:
+                # 防御首日多集连播时 TMDB 尚未录全本季集数，导致如 S05E04/S05E06 反向跳回 S01：
+                # 绝不允许跨多季反向回跳，也不允许最新连载季宽限区内反向回跳到更早季。
+                if target_begin.season < original_range.begin_season and (
+                    target_begin.season < original_range.begin_season - 1
+                    or show_context.is_latest_season_grace_point(original_range.end, self.grace_episodes)
+                ):
+                    return ()
                 reason_summary = "原始集号超过当前逻辑季已知范围, 按全作累计集数定位目标范围"
                 detail = (
                     f"逻辑季={original_range.begin_season}, "
