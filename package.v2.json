@@ -15,19 +15,5 @@
       "v1.0.1": "优化配置页卡片布局、响应式输入与折叠说明；完善状态展示并修正图标。",
       "v1.0.0": "支持自定义档位、配置校验、停用恢复与热重载。"
     }
-  },
-  "EpisodeSelectFallback": {
-    "name": "选集容错",
-    "description": "修正站点季划分与 TMDB 不一致时的选集失败：集号偏移、唯一视频兜底与失败降级。",
-    "version": "1.0.0",
-    "labels": "下载",
-    "icon": "Moviepilot_A.png",
-    "author": "sakezerto",
-    "level": 1,
-    "system_version": ">=3.0.0,<4",
-    "v3": true,
-    "history": {
-      "v1.0.0": "首个版本：接管 qBittorrent / Transmission 选集，支持集号偏移、唯一视频兜底、顺序对位与失败降级，同步修正下载历史文件明细。"
-    }
   }
 }
